@@ -1,0 +1,58 @@
+package app.calendarweather.core
+
+import java.time.Duration
+
+/**
+ * Incremental sync per processed calendar (Google guide "Synchronize resources efficiently").
+ * A changed event is reprocessed only when its fingerprint {location, start, end, colorId, qualifies}
+ * differs from the stored one, so our own title and description writes echoing back cause no work.
+ */
+class ChangeSync(
+    private val gw: CalendarGateway,
+    private val processor: EventProcessor,
+    private val clock: Clock,
+    private val store: StateStore,
+    private val log: (String) -> Unit = {},
+) {
+    private fun tokenKey(calId: String) = "sync|$calId"
+
+    /** Returns false when another run held the lock (nothing was fetched). */
+    fun poll(): Boolean {
+        if (!EventProcessor.lock.tryLock()) { log("another run is active, skipping sync poll"); return false }
+        try {
+            for ((id, kind) in processor.calendars()) syncCalendar(id, kind, retryOn410 = true)
+        } finally { EventProcessor.lock.unlock() }
+        return true
+    }
+
+    private fun syncCalendar(calId: String, kind: CalKind, retryOn410: Boolean) {
+        val now = clock.now()
+        val from = now.minus(Duration.ofHours(1))
+        val to = now.plus(Duration.ofDays(EventProcessor.HORIZON_DAYS))
+        val token = store.get(tokenKey(calId))
+        val r = try {
+            gw.sync(calId, token, from, to)
+        } catch (e: SyncGoneException) {
+            log("sync token expired for $calId, full sync")
+            store.remove(tokenKey(calId))
+            if (retryOn410) return syncCalendar(calId, kind, false) else throw e
+        }
+        for (e in r.events) handle(calId, kind, e, from, to)
+        if (token == null) {
+            // full sync: fingerprints of events no longer returned for the window are stale
+            val seen = r.events.map { it.id }.toSet()
+            for (k in store.keys("fp|$calId|")) if (k.substringAfterLast('|') !in seen) store.remove(k)
+        }
+        store.put(tokenKey(calId), r.nextSyncToken)
+    }
+
+    private fun handle(calId: String, kind: CalKind, e: CalEvent, from: java.time.Instant, to: java.time.Instant) {
+        val key = EventProcessor.fpKey(calId, e.id)
+        if (e.cancelled) { store.remove(key); return }
+        // outside the forecast window or already past: nothing to do (and nothing stored)
+        if (!(e.end > from && e.start < to) || !processor.canProcess(e)) return
+        val fp = processor.fingerprint(kind, e)
+        if (fp == store.get(key)) return
+        if (processor.qualifies(kind, e)) processor.processEvent(kind, e) else store.put(key, fp)
+    }
+}
