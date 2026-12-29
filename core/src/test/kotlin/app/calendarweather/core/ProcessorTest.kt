@@ -1,0 +1,307 @@
+package app.calendarweather.core
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+
+class ProcessorTest {
+    private val ny = ZoneId.of("America/New_York")
+    private val now = Instant.parse("2026-12-29T15:00:00Z") // 10:00 EST
+    private val clock = FixedClock(now)
+    private lateinit var gw: FakeGateway
+    private lateinit var provider: FlatProvider
+    private lateinit var store: MemoryStore
+    private lateinit var proc: EventProcessor
+    private lateinit var sync: ChangeSync
+    private val settings = Settings(
+        mainCalendars = listOf("Main"), zone = ny, defaultLocation = Coordinates(40.7128, -74.006),
+        locationOverrides = linkedMapOf("PARK" to Coordinates(41.0, -73.9)),
+    )
+
+    @BeforeEach fun setUp() {
+        gw = FakeGateway(clock)
+        gw.addCalendar("Main", "main"); gw.addCalendar("Exercise", "run"); gw.addCalendar("Astronomy", "astro")
+        provider = FlatProvider(Instant.parse("2026-12-29T00:00:00Z"), hours = 24 * 6)
+        store = MemoryStore()
+        val fs = ForecastService(TierSelector(listOf(provider)), null, clock)
+        proc = EventProcessor(gw, fs, LocationResolver(settings, null, store), settings, clock, store)
+        sync = ChangeSync(gw, proc, clock, store)
+    }
+
+    private fun ev(
+        id: String, cal: String = "main", title: String = "Game", color: String? = null, loc: String = "Field",
+        startH: Int = 5, hours: Int = 2, desc: String = "", accepted: Boolean = true,
+    ) = CalEvent(id, cal, title, desc, loc, now.plus(Duration.ofHours(startH.toLong())), now.plus(Duration.ofHours((startH + hours).toLong())),
+        color, accepted, emptyList())
+
+    @Test fun mainCalendarOnlyOutdoorColorOrSoccer() {
+        gw.put(ev("a", color = "7")); gw.put(ev("b", color = "3")); gw.put(ev("c", title = "Soccer practice")); gw.put(ev("d"))
+        proc.processDay(0)
+        assertEquals(setOf("a", "c"), gw.updates.map { it.first }.toSet())
+    }
+
+    @Test fun titleAndDescriptionFormat() {
+        gw.put(ev("a", color = "7", title = "Picnic", desc = "bring food"))
+        proc.processDay(0)
+        val (_, title, desc) = gw.updates.single()
+        assertTrue(Regex("""Picnic\|🔥\d+F😎""").containsMatchIn(title), title)
+        assertTrue(desc.startsWith("bring food\n---\n<strong>🌡</strong>: "), desc)
+        assertTrue(desc.contains("\n---\nUpdated: "), desc)
+        assertFalse(desc.contains("<strong>🧢</strong>"), "no clothing for a non-run")
+    }
+
+    @Test fun rerunReplacesOldSuffix() {
+        gw.put(ev("a", color = "7", title = "Picnic", desc = "bring food"))
+        proc.processDay(0); proc.processDay(0)
+        val e = gw.events["main|a"]!!
+        assertEquals(1, e.title.split("|").size - 1)
+        assertEquals(1, Regex("---\nUpdated").findAll(e.description).count())
+        assertTrue(e.description.startsWith("bring food\n---\n"))
+    }
+
+    @Test fun runEventGetsClothingAndReminders() {
+        // 14:00Z = 09:00 EST
+        gw.put(ev("r", cal = "run", title = "Long Run", startH = 23))
+        proc.processDay(0); proc.processDay(1)
+        val e = gw.events["run|r"]!!
+        assertTrue(e.description.contains("<strong>🧢</strong>"), e.description)
+        assertTrue(e.description.contains("\n---\n<strong>🧢</strong>"))
+        assertEquals(listOf(5, 60, 9 * 60 + 300 + 0), e.popupReminders) // start 10:00 EST next day
+    }
+
+    @Test fun raceAddsThirdReminder() {
+        gw.put(ev("r", cal = "run", title = "City RACE", startH = 5))
+        proc.processDay(0)
+        val start = (5 + 10) // 15:00 EST? start = 15:00Z+5h = 20:00Z = 15:00 EST
+        assertEquals(listOf(5, 60, 15 * 60 + 300, 15 * 60 + 300 + 2880), gw.events["run|r"]!!.popupReminders, "start=$start")
+    }
+
+    @Test fun declinedRunIsTreatedAsPlainEvent() {
+        gw.put(ev("r", cal = "run", title = "Run", accepted = false))
+        proc.processDay(0)
+        assertFalse(gw.events["run|r"]!!.description.contains("<strong>🧢</strong>"))
+        assertEquals(emptyList<Int>(), gw.events["run|r"]!!.popupReminders)
+    }
+
+    @Test fun pastEventIsSkipped() {
+        gw.put(ev("p", cal = "run", startH = -3))
+        proc.processDay(0)
+        assertTrue(gw.updates.isEmpty())
+    }
+
+    @Test fun eventStartingInCurrentHourIsStillProcessed() {
+        // 10:30 EST starts in the current hour; the hour is floored before the comparison
+        gw.put(ev("c", cal = "run").copy(start = now.plusSeconds(1800), end = now.plusSeconds(1800 + 3600)))
+        proc.processDay(0)
+        assertEquals(1, gw.updates.size)
+    }
+
+    @Test fun providerFailureMarksTitleAndDescription() {
+        provider.fail = true
+        gw.put(ev("a", cal = "run", title = "Run|old", desc = "notes\n---\nstale"))
+        proc.processDay(0)
+        val e = gw.events["run|a"]!!
+        assertEquals("Run|old|❌", e.title) // only the error delimiter is cut, as in the old script
+        // old code cuts only at the error delimiter, so a success block without it is kept
+        assertTrue(e.description.startsWith("notes\n---\nstale---❌\nError At: "), e.description)
+        assertFalse(e.description.contains("Missing location"))
+    }
+
+    @Test fun blankLocationFailureAddsLocationMarker() {
+        provider.fail = true
+        gw.put(ev("a", cal = "run", loc = ""))
+        proc.processDay(0)
+        val e = gw.events["run|a"]!!
+        assertTrue(e.title.endsWith("|❌🗺️"), e.title)
+        assertTrue(e.description.endsWith("\nMissing location!"))
+    }
+
+    @Test fun nextSuccessClearsErrorMarker() {
+        provider.fail = true
+        gw.put(ev("a", cal = "run", title = "Run"))
+        proc.processDay(0)
+        provider.fail = false
+        proc = EventProcessor(gw, ForecastService(TierSelector(listOf(provider)), null, clock), LocationResolver(settings, null, store), settings, clock, store)
+        proc.processDay(0)
+        val e = gw.events["run|a"]!!
+        assertFalse(e.title.contains("❌")); assertFalse(e.description.contains("❌"))
+    }
+
+    @Test fun locationOverrideThenDefault() {
+        val r = LocationResolver(settings, null, store)
+        assertEquals(Coordinates(41.0, -73.9), r.resolve("Central Park, somewhere"))
+        assertNull(r.resolve("Nowhere"))
+        assertNull(r.resolve(""))
+    }
+
+    @Test fun geocoderResultIsCached() {
+        var calls = 0
+        val r = LocationResolver(settings, Geocoding { calls++; Coordinates(1.0, 2.0) }, store)
+        assertEquals(Coordinates(1.0, 2.0), r.resolve("Some Stadium"))
+        assertEquals(Coordinates(1.0, 2.0), r.resolve("some stadium"))
+        assertEquals(1, calls)
+    }
+
+    @Test fun oneForecastRequestPerLocationPerRun() {
+        gw.put(ev("a", color = "7")); gw.put(ev("b", color = "7", startH = 8)); gw.put(ev("c", cal = "run"))
+        proc.processDay(0)
+        assertEquals(1, provider.fetches)
+    }
+
+    @Test fun overlappingRunAborts() {
+        gw.put(ev("a", color = "7"))
+        EventProcessor.lock.lock()
+        try {
+            val t = Thread { proc.processDay(0) }
+            t.start(); t.join()
+        } finally { EventProcessor.lock.unlock() }
+        assertTrue(gw.updates.isEmpty())
+    }
+
+    @Test fun windowUsesDayOffset() {
+        gw.put(ev("far", cal = "run", startH = 24 * 3 + 2))
+        proc.processDay(0); assertTrue(gw.updates.isEmpty())
+        proc.processDay(3); assertEquals(1, gw.updates.size)
+    }
+
+    @Test fun forceRefreshBypassesCache() {
+        val fs = ForecastService(TierSelector(listOf(provider)), null, clock)
+        fs.forecast(Coordinates(1.0, 1.0)); fs.forecast(Coordinates(1.0, 1.0))
+        assertEquals(1, provider.fetches)
+        clock.t = now.plus(Duration.ofMinutes(61)); fs.forecast(Coordinates(1.0, 1.0))
+        assertEquals(2, provider.fetches)
+        fs.forceRefresh = true; fs.forecast(Coordinates(1.0, 1.0))
+        assertEquals(3, provider.fetches)
+    }
+
+    // ---- change detection ----
+
+    private fun primeSync() {
+        gw.put(ev("a", color = "7", title = "Game"))
+        sync.poll()           // full sync: processes the qualifying event and stores the token
+        gw.updates.clear()
+    }
+
+    @Test fun initialSyncProcessesQualifyingEventsOnce() {
+        gw.put(ev("a", color = "7")); gw.put(ev("b", color = "3"))
+        sync.poll()
+        assertEquals(listOf("a"), gw.updates.map { it.first })
+        assertEquals(listOf<String?>(null, null, null), gw.syncCalls) // one full sync per processed calendar
+    }
+
+    @Test fun ownWriteEchoedBackDoesNotReprocess() {
+        primeSync()
+        sync.poll()           // the echo of our own title/description write comes back here
+        assertTrue(gw.updates.isEmpty())
+        sync.poll()
+        assertTrue(gw.updates.isEmpty())
+    }
+
+    @Test fun nothingChangedIsOneRequestPerCalendar() {
+        primeSync()
+        sync.poll(); gw.syncCalls.clear(); sync.poll()
+        assertEquals(3, gw.syncCalls.size)
+        assertTrue(gw.syncCalls.all { it != null })
+    }
+
+    @Test fun locationMoveReprocesses() {
+        primeSync(); sync.poll()
+        gw.change("main", "a") { it.copy(location = "Other Field") }
+        sync.poll()
+        assertEquals(listOf("a"), gw.updates.map { it.first })
+    }
+
+    @Test fun timeMoveReprocesses() {
+        primeSync(); sync.poll()
+        gw.change("main", "a") { it.copy(start = it.start.plusSeconds(3600), end = it.end.plusSeconds(3600)) }
+        sync.poll()
+        assertEquals(1, gw.updates.size)
+    }
+
+    @Test fun colorChangeThatQualifiesReprocesses() {
+        gw.put(ev("b", color = "3"))
+        sync.poll(); assertTrue(gw.updates.isEmpty())
+        gw.change("main", "b") { it.copy(colorId = "7") }
+        sync.poll()
+        assertEquals(listOf("b"), gw.updates.map { it.first })
+    }
+
+    @Test fun titleChangeThatQualifiesReprocesses() {
+        gw.put(ev("b", title = "Practice"))
+        sync.poll(); assertTrue(gw.updates.isEmpty())
+        gw.change("main", "b") { it.copy(title = "Soccer practice") }
+        sync.poll()
+        assertEquals(1, gw.updates.size)
+    }
+
+    @Test fun unrelatedChangeDoesNotReprocess() {
+        primeSync(); sync.poll()
+        // attendees are not modelled; a description edit by the user and a reminder change are unrelated fields too
+        gw.change("main", "a") { it.copy(description = "user note", popupReminders = listOf(10)) }
+        sync.poll()
+        assertTrue(gw.updates.isEmpty())
+    }
+
+    @Test fun expiredTokenFullResyncs() {
+        primeSync(); sync.poll()
+        gw.invalidateTokens()
+        gw.syncCalls.clear()
+        sync.poll()
+        // each calendar: the stale token is rejected, then a full sync (token null) follows
+        assertEquals(6, gw.syncCalls.size)
+        assertEquals(3, gw.syncCalls.count { it == null })
+        assertTrue(gw.updates.isEmpty(), "unchanged events are not reprocessed after a resync")
+    }
+
+    @Test fun deletedEventDropsFingerprint() {
+        primeSync()
+        assertNotNull(store.get("fp|main|a"))
+        gw.delete("main", "a")
+        sync.poll()
+        assertNull(store.get("fp|main|a"))
+        assertTrue(gw.updates.isEmpty())
+    }
+
+    @Test fun fullSyncPrunesFingerprintsOfVanishedEvents() {
+        primeSync()
+        store.put("fp|main|ghost", "x")
+        gw.invalidateTokens()
+        sync.poll()
+        assertNull(store.get("fp|main|ghost"))
+        assertNotNull(store.get("fp|main|a"))
+    }
+
+    @Test fun eventsOutsideWindowOrPastAreIgnoredBySync() {
+        gw.put(ev("far", color = "7", startH = 24 * 10)); gw.put(ev("old", color = "7", startH = -5))
+        sync.poll()
+        assertTrue(gw.updates.isEmpty())
+        gw.change("main", "far") { it.copy(location = "x") }
+        sync.poll()
+        assertTrue(gw.updates.isEmpty())
+        assertNull(store.get("fp|main|far"))
+    }
+
+    @Test fun pollSkippedWhenLocked() {
+        gw.put(ev("a", color = "7"))
+        EventProcessor.lock.lock()
+        try {
+            var ran = true
+            val t = Thread { ran = sync.poll() }
+            t.start(); t.join()
+            assertFalse(ran)
+        } finally { EventProcessor.lock.unlock() }
+        assertTrue(gw.syncCalls.isEmpty())
+    }
+
+    @Test fun forceRefreshReprocessesEverythingInWindow() {
+        primeSync()
+        val fs = ForecastService(TierSelector(listOf(provider)), null, clock)
+        val p = EventProcessor(gw, fs, LocationResolver(settings, null, store), settings, clock, store)
+        fs.forceRefresh = true
+        p.processDays((0..5).toList())
+        assertEquals(1, gw.updates.size) // the one qualifying event, even though its fingerprint matches
+    }
+}
