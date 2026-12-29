@@ -1,0 +1,227 @@
+package app.calendarweather.android
+
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import app.calendarweather.core.*
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { Root() } } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Scheduler.syncNow(this) // sync on app foreground
+    }
+}
+
+private enum class Screen { HOME, SETTINGS, PROFILES, CREDITS }
+
+@Composable
+private fun Root() {
+    var screen by remember { mutableStateOf(Screen.HOME) }
+    Column(Modifier.fillMaxSize().padding(16.dp).statusBarsPadding()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Screen.values().forEach { s ->
+                if (s == screen) Button(onClick = {}) { Text(s.name.lowercase()) }
+                else OutlinedButton(onClick = { screen = s }) { Text(s.name.lowercase()) }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            when (screen) {
+                Screen.HOME -> Home()
+                Screen.SETTINGS -> SettingsScreen()
+                Screen.PROFILES -> ProfilesScreen()
+                Screen.CREDITS -> Credits()
+            }
+        }
+    }
+}
+
+@Composable
+private fun Home() {
+    val ctx = LocalContext.current
+    val repo = remember { SettingsRepo(ctx) }
+    val scope = rememberCoroutineScope()
+    var signedIn by remember { mutableStateOf<Boolean?>(null) }
+    var log by remember { mutableStateOf(repo.lastLog) }
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        scope.launch { signedIn = Auth.token(ctx) != null }
+    }
+    LaunchedEffect(Unit) { signedIn = Auth.token(ctx) != null }
+
+    Text("Google Calendar: " + when (signedIn) { true -> "authorized"; false -> "not authorized"; null -> "checking" })
+    Button(onClick = {
+        scope.launch {
+            val r = Auth.result(ctx)
+            if (r?.hasResolution() == true) consent.launch(IntentSenderRequest.Builder(r.pendingIntent!!.intentSender).build())
+            else signedIn = r?.accessToken != null
+        }
+    }) { Text("Sign in with Google") }
+    Spacer(Modifier.height(8.dp))
+    Text("Update now")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((label, a) in listOf("Today" to Action.TODAY, "Tomorrow" to Action.TOMORROW, "Future" to Action.FUTURE)) {
+            Button(onClick = { scope.launch { Runner.run(ctx, a); log = repo.lastLog } }) { Text(label) }
+        }
+    }
+    Button(onClick = { scope.launch { Runner.run(ctx, Action.REFRESH_ALL); log = repo.lastLog } }) { Text("Refresh all now") }
+    Spacer(Modifier.height(12.dp))
+    Text("Last run log", style = MaterialTheme.typography.titleSmall)
+    OutlinedButton(onClick = { log = repo.lastLog }) { Text("Reload log") }
+    Text(log, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun Field(label: String, value: String, minLines: Int = 1, onChange: (String) -> Unit) {
+    OutlinedTextField(value, onChange, label = { Text(label) }, minLines = minLines, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun SettingsScreen() {
+    val ctx = LocalContext.current
+    val repo = remember { SettingsRepo(ctx) }
+    var main by remember { mutableStateOf(repo.mainCalendars) }
+    var run by remember { mutableStateOf(repo.runCalendar) }
+    var astro by remember { mutableStateOf(repo.astronomyCalendar) }
+    var color by remember { mutableStateOf(repo.outsideColor) }
+    var dlat by remember { mutableStateOf(repo.defaultLat) }
+    var dlon by remember { mutableStateOf(repo.defaultLon) }
+    var over by remember { mutableStateOf(repo.overrides) }
+    Field("Main calendar names (one per line)", main, 2) { main = it; repo.mainCalendars = it }
+    Field("Run calendar name", run) { run = it; repo.runCalendar = it }
+    Field("Astronomy calendar name", astro) { astro = it; repo.astronomyCalendar = it }
+    Field("Outdoor event color id (Google color id, default 7)", color) { color = it; repo.outsideColor = it }
+    Field("Default latitude", dlat) { dlat = it; repo.defaultLat = it }
+    Field("Default longitude", dlon) { dlon = it; repo.defaultLon = it }
+    Field("Location overrides: text; latitude; longitude (one per line)", over, 4) { over = it; repo.overrides = it }
+    Text("Clothing rules and title patterns are edited on the profiles screen.", style = MaterialTheme.typography.bodySmall)
+}
+
+private class RuleRow(var where: String = "", var what: String = "", var min: String = "", var max: String = "", var cond: String = "")
+
+private class ProfileEdit(p: ClothingProfile) {
+    var name by mutableStateOf(p.name)
+    var regex by mutableStateOf(p.titleRegex)
+    var offset by mutableStateOf(p.tempOffsetF.toString())
+    var isRun by mutableStateOf(p.isRun)
+    var areas by mutableStateOf(p.areas.joinToString(", "))
+    val rules = mutableStateListOf<RuleRow>().also { l ->
+        p.rules.forEach { l += RuleRow(it.where, it.what, it.minF?.let(::jsNum) ?: "", it.maxF?.let(::jsNum) ?: "", it.condition ?: "") }
+    }
+
+    fun build(): ClothingProfile = ClothingProfile(
+        name.trim(), regex, offset.trim().toDoubleOrNull() ?: 0.0, isRun, areas.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+        rules.map { ClothingRule(it.where.trim(), it.what.trim(), it.min.trim().toDoubleOrNull(), it.max.trim().toDoubleOrNull(), it.cond.trim().ifEmpty { null }) },
+    )
+}
+
+private fun problems(list: List<ClothingProfile>): List<String> {
+    val e = mutableListOf<String>()
+    for (p in list) {
+        if (p.name.isBlank()) e += "a profile has no name"
+        p.regexProblem()?.let { e += it }
+        p.rules.forEach { r -> r.problem(p.areas)?.let { e += "profile '${p.name}': $it" } }
+    }
+    if (list.count { it.isRun } > 1) e += "only one profile may have isRun set"
+    return e
+}
+
+@Composable
+private fun ProfilesScreen() {
+    val ctx = LocalContext.current
+    val repo = remember { SettingsRepo(ctx) }
+    val edits = remember { mutableStateListOf<ProfileEdit>().also { l -> ClothingJson.import(repo.profilesJson).profiles.forEach { l += ProfileEdit(it) } } }
+    var messages by remember { mutableStateOf(listOf<String>()) }
+
+    fun save() {
+        val list = edits.map { it.build() }
+        val errs = problems(list)
+        messages = if (errs.isEmpty()) { repo.profilesJson = ClothingJson.export(list); listOf("Saved.") } else errs
+    }
+
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        uri?.let { ctx.contentResolver.openOutputStream(it)?.use { o -> o.write(ClothingJson.export(edits.map { p -> p.build() }).toByteArray()) } }
+    }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } ?: ""
+        val r = ClothingJson.import(text)
+        val errs = r.errors + problems(r.profiles).filter { it !in r.errors }
+        if (errs.isEmpty()) {
+            edits.clear(); r.profiles.forEach { edits += ProfileEdit(it) }
+            repo.profilesJson = ClothingJson.export(r.profiles); messages = listOf("Imported ${r.profiles.size} profiles.")
+        } else messages = listOf("Import refused, nothing changed:") + errs
+    }
+
+    Text("Clothing profiles. The first profile whose pattern matches the title applies.", style = MaterialTheme.typography.bodySmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { save() }) { Text("Save") }
+        OutlinedButton(onClick = { import.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("Import") }
+        OutlinedButton(onClick = { export.launch("clothing-profiles.json") }) { Text("Export") }
+    }
+    messages.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+    edits.forEachIndexed { i, p ->
+        Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            Column(Modifier.padding(8.dp)) {
+                Field("Name", p.name) { p.name = it }
+                Field("Title pattern (regex, case insensitive)", p.regex) { p.regex = it }
+                Field("Temperature offset (F, added before matching)", p.offset) { p.offset = it }
+                Field("Areas in display order (comma separated)", p.areas) { p.areas = it }
+                Row { Checkbox(p.isRun, { p.isRun = it }); Text("Run profile (reminders and race reminder)") }
+                Text("Rules: area, item, min F (blank open), max F (blank open), condition flag")
+                p.rules.forEachIndexed { j, r ->
+                    var tick by remember { mutableIntStateOf(0) }
+                    key(tick, j) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            var w by remember { mutableStateOf(r.where) }; var t by remember { mutableStateOf(r.what) }
+                            var mn by remember { mutableStateOf(r.min) }; var mx by remember { mutableStateOf(r.max) }; var c by remember { mutableStateOf(r.cond) }
+                            OutlinedTextField(w, { w = it; r.where = it }, Modifier.weight(1f), singleLine = true, label = { Text("area") })
+                            OutlinedTextField(t, { t = it; r.what = it }, Modifier.weight(1.4f), singleLine = true, label = { Text("item") })
+                            OutlinedTextField(mn, { mn = it; r.min = it }, Modifier.weight(0.7f), singleLine = true, label = { Text("min") })
+                            OutlinedTextField(mx, { mx = it; r.max = it }, Modifier.weight(0.7f), singleLine = true, label = { Text("max") })
+                            OutlinedTextField(c, { c = it; r.cond = it }, Modifier.weight(1.2f), singleLine = true, label = { Text("cond") })
+                        }
+                    }
+                    TextButton(onClick = { p.rules.removeAt(j) }) { Text("Delete rule") }
+                }
+                Row {
+                    TextButton(onClick = { p.rules += RuleRow(where = p.areas.split(",").firstOrNull()?.trim() ?: "") }) { Text("Add rule") }
+                    TextButton(onClick = { edits.removeAt(i) }) { Text("Delete profile") }
+                }
+            }
+        }
+    }
+    OutlinedButton(onClick = { edits += ProfileEdit(ClothingProfile("New", "")) }) { Text("Add profile") }
+}
+
+@Composable
+private fun Credits() {
+    Text("Credits and terms", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Weather data for US locations comes from the U.S. National Weather Service (weather.gov), which is public domain. " +
+            "This app is not endorsed by or affiliated with the National Weather Service.\n\n" +
+            "Elsewhere, and as a fallback, weather data comes from Open-Meteo.com (https://open-meteo.com), licensed CC BY 4.0. " +
+            "The free Open-Meteo API is for non-commercial use only.\n\n" +
+            "Astronomy seeing and transparency come from 7Timer! (http://www.7timer.info), free for non-commercial use and provided at your own risk.\n\n" +
+            "Sunrise, sunset and twilight times are computed on the device with the NOAA solar equations.\n\n" +
+            "This is a personal, non-commercial app."
+    )
+}
