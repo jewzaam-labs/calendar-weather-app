@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.worktrees/
+.agent/
+STATUS.md
+*.jks
+*.keystore
