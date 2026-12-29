@@ -8,3 +8,5 @@ local.properties
 STATUS.md
 *.jks
 *.keystore
+.tmp-commit-skill/
+local.properties
