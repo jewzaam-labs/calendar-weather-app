@@ -22,5 +22,6 @@ data class Settings(
     /** Insertion ordered: later matches win, as in the old Locations sheet. */
     val locationOverrides: Map<String, Coordinates> = emptyMap(),
     val zone: ZoneId = ZoneId.systemDefault(),
-    val legendUrl: String = "http://files.jewzaam.org/legend.html",
+    /** Optional link to a legend page; no link is added when blank. */
+    val legendUrl: String = "",
 )

@@ -43,7 +43,7 @@ fun weatherDescription(w: List<HourWeather>, legendUrl: String, astro: Boolean):
         d("wind_mph", "mph", true) + d("time_of_day", null, true) + d("time_of_day_sunrise", null, false) +
         d("time_of_day_sunset", null, false)
     if (astro) s += d("seeing", null, true) + d("transparency", null, true)
-    return s + "<br><a href=\"$legendUrl\">Legend</a>"
+    return if (legendUrl.isBlank()) s else s + "<br><a href=\"$legendUrl\">Legend</a>"
 }
 
 fun clothingDescription(c: List<Map<String, List<String>>>, areas: List<String> = listOf("head", "torso", "hands", "legs")): String =

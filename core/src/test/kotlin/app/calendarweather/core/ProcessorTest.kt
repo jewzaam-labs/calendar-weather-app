@@ -86,6 +86,18 @@ class ProcessorTest {
         assertEquals(emptyList<Int>(), gw.events["run|r"]!!.popupReminders)
     }
 
+    @Test fun halfHourOffsetZoneFindsForecastHour() {
+        // Asia/Kolkata is UTC+5:30: an event at 10:15 local is 04:45Z and belongs to the 04:00Z forecast hour
+        val kolkata = settings.copy(zone = ZoneId.of("Asia/Kolkata"))
+        val p = EventProcessor(gw, ForecastService(TierSelector(listOf(provider)), null, clock), LocationResolver(kolkata, null, store), kolkata, clock, store)
+        val start = Instant.parse("2026-12-30T04:45:00Z")
+        gw.put(ev("k", cal = "run").copy(start = start, end = start.plusSeconds(3600)))
+        p.processDay(0)
+        val e = gw.events["run|k"]!!
+        assertFalse(e.title.contains("❌"), e.title)
+        assertTrue(e.title.contains("|🔥"), e.title)
+    }
+
     @Test fun pastEventIsSkipped() {
         gw.put(ev("p", cal = "run", startH = -3))
         proc.processDay(0)

@@ -107,6 +107,7 @@ class ParityTest {
         assertTrue(d.contains("<strong>🌞</strong>: day ➡ day<br>"))     // transitions are not de-duplicated for weather
         assertTrue(d.contains("<strong>🌄</strong>: 7:15<br><strong>🌛</strong>: 16:30<br>"))
         assertTrue(d.endsWith("<br><a href=\"http://x/l.html\">Legend</a>"))
+        assertFalse(weatherDescription(listOf(a, b), "", false).contains("Legend"))
     }
 
     @Test fun clothingDescriptionDedupesAndJoinsWithComma() {

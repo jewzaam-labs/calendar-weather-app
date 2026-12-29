@@ -23,8 +23,8 @@ The port keeps the old behavior unless listed here.
 - Conditions modifiers (slight, chance, light, heavy) come from the last segment of a `" and "` split.
 - The error title is cut at the error delimiter only, so a title that still carries a success suffix keeps it in front of the error marker.
 - The window for day N is `[now + N days - 1 hour, now + N days + 24 hours]`.
-- Event legend link still points at `http://files.jewzaam.org/legend.html` (the `legendUrl` setting default).
 
 ## Dropped
 
+- The "Legend" link at the end of the description. The old one pointed at a private page. The formatter still adds one when the `legendUrl` setting is not blank, and the default is blank.
 - `api.sunrise-sunset.org`, `sun.gs`, the Dark Sky and OpenWeatherMap keys, `EVENT_COLOR_ERROR`, `DEFAULT_MILES`, `MAX_EASY_RUN_MILES`, the unused cleanup helpers `delete_unrelated_events_on` and `find_related_event_for_on`, and the spreadsheet logging.

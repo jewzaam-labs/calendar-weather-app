@@ -40,7 +40,8 @@ class EventProcessor(
 
     /** Old can_process: the start hour (minutes and seconds dropped) must not be in the past. */
     fun canProcess(e: CalEvent): Boolean {
-        val x = e.start.atZone(settings.zone).withMinute(0).withSecond(0).withNano(0).toInstant()
+        // forecast hours are on UTC hours, so truncate in UTC (zones with :30 or :45 offsets differ from local hours)
+        val x = e.start.truncatedTo(java.time.temporal.ChronoUnit.HOURS)
         return !clock.now().isAfter(x)
     }
 
@@ -119,7 +120,7 @@ class EventProcessor(
         val coords = locator.resolve(e.location) ?: settings.defaultLocation
             ?: throw IllegalStateException("Location not resolved and no default location set")
         val series = forecasts.forecast(coords)
-        val startHour = e.start.atZone(settings.zone).truncatedTo(java.time.temporal.ChronoUnit.HOURS).toEpochSecond()
+        val startHour = e.start.truncatedTo(java.time.temporal.ChronoUnit.HOURS).epochSecond
         val count = max(1, floor((e.end.epochSecond - e.start.epochSecond) / 3600.0).toInt())
         val idx = series.points.indexOfFirst { it.epochSec == startHour }
         if (idx < 0) return emptyList()

@@ -17,7 +17,7 @@ The app is personal and non-commercial. It shows no advertising. This file recor
 ## 7Timer
 
 - The data is free for non-commercial use and is provided at your own risk.
-- The author asks developers who use it to notify them. The owner does this.
+- The author asks developers who use it to notify them.
 - The Credits screen credits 7Timer and links to http://www.7timer.info.
 - It is requested only for events on the astronomy calendar.
 
