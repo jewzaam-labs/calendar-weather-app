@@ -96,6 +96,21 @@ class ClothingProfileTest {
         assertTrue(r.errors.any { it.contains("bad regex") } && r.errors.any { it.contains("greater than max") } && r.errors.any { it.contains("unknown condition") })
     }
 
+    @Test fun backupIsKeptOnlyFromStoredTextWithProblems() {
+        val bad = """{"profiles":[{"name":"X","titleRegex":"([","rules":[]}]}"""
+        val clean = ClothingJson.export(listOf(DEFAULT_RUN_PROFILE))
+        // first overwrite of broken stored text: it becomes the backup
+        val b1 = ClothingJson.backupToKeep(bad, "")
+        assertEquals(bad, b1)
+        // the next overwrite sees clean stored text (the earlier save): the backup must survive
+        assertEquals(bad, ClothingJson.backupToKeep(clean, b1))
+        // clean text and no backup stays empty
+        assertEquals("", ClothingJson.backupToKeep(clean, ""))
+        // a newer broken text replaces the older backup
+        val bad2 = """{"profiles":[{"name":"Y","titleRegex":"(("}]}"""
+        assertEquals(bad2, ClothingJson.backupToKeep(bad2, b1))
+    }
+
     @Test fun importRejectsGarbageAndSecondRunProfile() {
         assertEquals(1, ClothingJson.import("nope").errors.size)
         assertEquals(1, ClothingJson.import("""{"profiles":[{"name":"A","titleRegex":"a","isRun":true},{"name":"B","titleRegex":"b","isRun":true}]}""").errors.size)

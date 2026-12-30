@@ -22,7 +22,7 @@ class ChangeSync(
         try {
             for ((id, kind) in processor.calendars()) {
                 // one failing calendar must not stop the others; its token stays, so it is retried next poll
-                try { syncCalendar(id, kind, retryOn410 = true) } catch (e: Exception) { processor.recordProblem("sync of calendar $id: ${e.describe()}") }
+                try { syncCalendar(id, kind, retryOn410 = true) } catch (e: Exception) { processor.recordProblem("sync of calendar ${calendarLabel(kind, id)}: ${e.describe()}") }
             }
         } catch (e: Exception) {
             // listing the calendars failed: the poll is lost but must not take the caller's other work with it
@@ -39,11 +39,21 @@ class ChangeSync(
         val r = try {
             gw.sync(calId, token, from, to)
         } catch (e: SyncGoneException) {
-            log("sync token expired for $calId, full sync")
+            log("sync token expired for ${calendarLabel(kind, calId)}, full sync")
             store.remove(tokenKey(calId))
             if (retryOn410) return syncCalendar(calId, kind, false) else throw e
         }
-        for (e in r.events) handle(calId, kind, e, from, to)
+        var failed = false
+        for (e in r.events) if (!handle(calId, kind, e, from, to)) failed = true
+        val failKey = "syncfail|$calId"
+        if (failed) {
+            // the token stays put, so the next poll replays the changes (events that were written are skipped by their
+            // fingerprint). Bounded: after MAX_FAILED_POLLS in a row the token moves on and the event waits for the hourly run.
+            val n = (store.get(failKey)?.toIntOrNull() ?: 0) + 1
+            if (n < MAX_FAILED_POLLS) { store.put(failKey, n.toString()); return }
+            processor.recordProblem("gave up retrying changes of ${calendarLabel(kind, calId)} after $n polls")
+        }
+        store.remove(failKey)
         if (token == null) {
             // full sync: fingerprints of events no longer returned for the window are stale
             val seen = r.events.map { it.id }.toSet()
@@ -52,14 +62,18 @@ class ChangeSync(
         store.put(tokenKey(calId), r.nextSyncToken)
     }
 
-    private fun handle(calId: String, kind: CalKind, e: CalEvent, from: java.time.Instant, to: java.time.Instant) {
+    companion object { const val MAX_FAILED_POLLS = 3 }
+
+    /** False when the event could not be written (it will be replayed). */
+    private fun handle(calId: String, kind: CalKind, e: CalEvent, from: java.time.Instant, to: java.time.Instant): Boolean {
         val key = EventProcessor.fpKey(calId, e.id)
-        if (e.cancelled) { store.remove(key); return }
+        if (e.cancelled) { store.remove(key); return true }
         // outside the forecast window or already past: nothing to do (and nothing stored)
-        if (!(e.end > from && e.start < to) || !processor.canProcess(e)) return
+        if (!(e.end > from && e.start < to) || !processor.canProcess(e)) return true
         val fp = processor.fingerprint(kind, e)
-        if (fp == store.get(key)) return
-        if (!processor.qualifies(kind, e)) { store.put(key, fp); return }
-        try { processor.processEvent(kind, e) } catch (ex: Exception) { processor.recordProblem("sync event ${e.id} on $calId: $ex") }
+        if (fp == store.get(key)) return true
+        if (!processor.qualifies(kind, e)) { store.put(key, fp); return true }
+        return try { processor.processEvent(kind, e); true }
+        catch (ex: Exception) { processor.recordProblem("sync event ${e.id} on ${calendarLabel(kind, calId)}: ${ex.describe()}"); false }
     }
 }

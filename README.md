@@ -127,7 +127,7 @@ Locations come from the event's location field: first the overrides table in Set
 
 ## Privacy
 
-The run history (the last 50 runs) is a plain text file in the app's private files directory. Other apps cannot read it and it is excluded from backups. It is not encrypted. It can name calendars and carries error text, but event location text is not written to it. Android's shared Logcat receives only a one-line summary per run in release builds. The detailed lines go to Logcat only in debuggable builds, and even those do not contain event locations (events are named by id).
+The run history (the last 50 runs) is a plain text file in the app's private files directory. Other apps cannot read it and it is excluded from backups. It is not encrypted. It can name calendars and carries error text, but event location text and Google calendar ids (the primary calendar id is the account email) are not written to it; calendars appear as a kind plus a short hash. Android's shared Logcat receives only a one-line summary per run in release builds. The detailed lines go to Logcat only in debuggable builds, and even those do not contain event locations (events are named by id).
 
 ## Terms
 

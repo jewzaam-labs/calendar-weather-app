@@ -21,6 +21,12 @@ data class CalEvent(
     val otherReminders: List<Reminder> = emptyList(),
 )
 
+/** Calendar ids are account identifiers (the primary calendar's id is an email): logs get this short label instead. */
+fun calendarLabel(kind: CalKind, id: String): String {
+    val h = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).take(3).joinToString("") { "%02x".format(it) }
+    return "${kind.name.lowercase()}-$h"
+}
+
 class SyncResult(val events: List<CalEvent>, val nextSyncToken: String)
 
 /** Thrown by a gateway when Google answers HTTP 410 for a sync token. */

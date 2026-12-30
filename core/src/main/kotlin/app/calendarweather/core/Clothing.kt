@@ -93,6 +93,13 @@ object ClothingJson {
         }
     })
 
+    /**
+     * The backup to keep before stored profiles are overwritten: the stored text when it has problems (so what could not
+     * be loaded is not lost), otherwise the backup that already exists. A clean overwrite never destroys a backup.
+     */
+    fun backupToKeep(storedRaw: String, existingBackup: String): String =
+        if (import(storedRaw).errors.isNotEmpty()) storedRaw else existingBackup
+
     /** [errors] is empty only when every profile and rule is valid; callers should refuse an import with errors. */
     fun import(text: String): ProfileImport {
         val errors = mutableListOf<String>()

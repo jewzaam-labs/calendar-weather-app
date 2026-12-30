@@ -372,7 +372,8 @@ class ProcessorTest {
         gw.failUpdatesFor += "bad"
         sync.poll()
         assertEquals(listOf("good"), gw.updates.map { it.first })
-        assertNotNull(store.get("sync|main"))
+        // round 4: the token no longer moves past a failed event (it is replayed next poll, bounded by MAX_FAILED_POLLS)
+        assertNull(store.get("sync|main"))
     }
 
     @Test fun astroFailureIsLogged() {
@@ -551,5 +552,75 @@ class ProcessorTest {
         assertTrue(historyDecision(true, false, listOf("FAILED: other"), first.failureKey).record)
         assertNull(historyDecision(true, true, listOf("done"), first.failureKey).failureKey) // recovery resets the key
         assertEquals(first.failureKey, historyDecision(false, false, listOf("x"), first.failureKey).failureKey) // other runs leave it alone
+    }
+
+    // ---- review round 4 ----
+
+    private fun changeThenFail(id: String = "a") {
+        primeSync(); sync.poll()
+        gw.change("main", id) { it.copy(location = "Elsewhere") }
+        gw.failUpdatesFor += id
+    }
+
+    @Test fun failedEventIsReplayedByTheNextPoll() {
+        changeThenFail()
+        sync.poll()
+        assertTrue(gw.updates.isEmpty())
+        gw.failUpdatesFor.clear()
+        sync.poll()
+        assertEquals(listOf("a"), gw.updates.map { it.first })
+        gw.updates.clear(); sync.poll()
+        assertTrue(gw.updates.isEmpty(), "after a success the echo and the replay cause no more work")
+    }
+
+    @Test fun permanentlyFailingEventIsRetriedBoundedTimes() {
+        changeThenFail()
+        val before = gw.updateAttempts
+        repeat(ChangeSync.MAX_FAILED_POLLS) { sync.poll() }
+        val attempts = gw.updateAttempts - before
+        assertTrue(attempts > 0)
+        assertTrue(proc.problems.any { it.contains("gave up retrying") })
+        sync.poll(); sync.poll()
+        assertEquals(before + attempts, gw.updateAttempts, "no retries after giving up")
+    }
+
+    @Test fun calendarIdsStayOutOfProblemsAndLogs() {
+        val g = FakeGateway(clock)
+        g.addCalendar("Main", "alice@example.com"); g.addCalendar("Exercise", "run"); g.addCalendar("Astronomy", "astro")
+        g.put(ev("a", cal = "alice@example.com", color = "7")); g.failUpdatesFor += "a"
+        val logs = mutableListOf<String>()
+        val st = MemoryStore()
+        val p = EventProcessor(g, ForecastService(TierSelector(listOf(provider)), null, clock), LocationResolver(settings, null, st), settings, clock, st, { logs += it })
+        p.processDay(0)
+        ChangeSync(g, p, clock, st) { logs += it }.poll()
+        assertTrue(p.problems.isNotEmpty())
+        assertTrue((p.problems + logs).none { it.contains("alice@example.com") }, (p.problems + logs).toString())
+        assertTrue(p.problems.any { it.contains("main-") }, "a short label is used instead")
+        assertEquals(calendarLabel(CalKind.MAIN, "x"), calendarLabel(CalKind.MAIN, "x"))
+        assertNotEquals(calendarLabel(CalKind.MAIN, "x"), calendarLabel(CalKind.MAIN, "y"))
+    }
+
+    @Test fun overnightEventUsesEachHoursOwnSunTimes() {
+        // New York, 2026-12-30 02:00Z (21:00 EST on the 29th) to 16:00Z: sunrise on the 30th is about 12:17Z
+        val start = Instant.parse("2026-12-30T02:00:00Z")
+        gw.put(ev("night", cal = "astro", title = "Imaging").copy(start = start, end = Instant.parse("2026-12-30T16:00:00Z")))
+        proc.processDay(0)
+        val d = gw.events["astro|night"]!!.description
+        val line = d.substringAfter("<strong>🌞</strong>: ").substringBefore("<br>")
+        val phases = line.split(" ➡ ")
+        assertEquals("night", phases.first())
+        assertTrue(line.contains("dawn ➡ day"), line)
+        assertEquals("day", phases.last())
+    }
+
+    @Test fun hugeAndMalformedValidTimeDurationsAreBounded() {
+        val p = WeatherGovProvider(FakeHttp(emptyMap()))
+        fun grid(dur: String) = """{"properties":{"temperature":{"values":[{"validTime":"2026-12-29T12:00:00+00:00/$dur","value":1}]}}}"""
+        assertEquals(WeatherGovProvider.MAX_RANGE_HOURS.toInt(), p.parseGrid(grid("PT2000000H")).size)
+        assertTrue(p.parseGrid(grid("PT0H")).isEmpty())
+        for (bad in listOf("PT99999999999999999999H", "PTxH", "garbage")) {
+            val e = assertThrows(ProviderException::class.java) { p.parseGrid(grid(bad)) }
+            assertTrue(e.message!!.contains("grid parse"), bad)
+        }
     }
 }

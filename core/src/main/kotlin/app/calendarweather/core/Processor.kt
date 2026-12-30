@@ -73,9 +73,9 @@ class EventProcessor(
                 try {
                     for (e in gw.listEvents(id, target.minus(Duration.ofHours(1)), target.plus(Duration.ofHours(24)))) {
                         if (e.cancelled || !qualifies(kind, e)) continue
-                        try { processEvent(kind, e) } catch (ex: Exception) { recordProblem("event ${e.id} on $id: $ex") }
+                        try { processEvent(kind, e) } catch (ex: Exception) { recordProblem("event ${e.id} on ${calendarLabel(kind, id)}: ${ex.describe()}") }
                     }
-                } catch (ex: Exception) { recordProblem("listing calendar $id: $ex") }
+                } catch (ex: Exception) { recordProblem("listing calendar ${calendarLabel(kind, id)}: ${ex.describe()}") }
             }
         } finally { lock.unlock() }
     }
@@ -148,10 +148,15 @@ class EventProcessor(
         if (idx < 0) return emptyList()
         // hours past the end of the forecast are dropped (the old script failed), as are hours without a temperature
         val pts = series.points.subList(idx, minOf(series.points.size, idx + count)).filter { it.tempC != null }
-        val sun = SunCalc.compute(coords.lat, coords.lon, SunCalc.solarDateOf(e.start, coords.lon))
+        // each hour is classified against the sun times of its own solar date (overnight events cross a dawn)
+        val sunByDate = HashMap<java.time.LocalDate, SunTimes>()
+        fun sunAt(t: Instant) = SunCalc.solarDateOf(t, coords.lon).let { d -> sunByDate.getOrPut(d) { SunCalc.compute(coords.lat, coords.lon, d) } }
+        val startOffset = e.start.epochSecond - startHour
         val astro = if (kind == CalKind.ASTRONOMY) astroFor(coords, key) else null
         return pts.mapIndexed { i, p ->
-            val tod = timeOfDay(sun, e.start.plus(Duration.ofHours(i.toLong())))
+            val hourInstant = Instant.ofEpochSecond(p.epochSec + startOffset) // the event's own minute offset, as the old start + i hours
+            val sun = sunAt(hourInstant)
+            val tod = timeOfDay(sun, hourInstant)
             val conditions = getConditionsFor(p.condition ?: "")
             val tempF = floor(cToF(p.tempC!!)).toInt()
             val wind = p.windKmh?.let { floor(it / 1.60934 * 10) / 10 }

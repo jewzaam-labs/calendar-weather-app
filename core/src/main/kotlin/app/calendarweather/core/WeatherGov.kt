@@ -40,7 +40,8 @@ class WeatherGovProvider(private val http: HttpClient, private val base: String 
                 val parts = validTime.split("/")
                 if (parts.size != 2) error("$key validTime '$validTime' is not start/duration")
                 val t0 = OffsetDateTime.parse(parts[0]).toEpochSecond()
-                val hours = Duration.parse(parts[1]).toHours()
+                val hours = Duration.parse(parts[1]).toHours().coerceAtMost(MAX_RANGE_HOURS)
+                if (hours <= 0) continue
                 val value: Any? = if (key == "weather") weatherText(o["value"]) else o["value"]?.jsonPrimitive?.doubleOrNull
                 if (value == null) continue
                 for (i in 0 until hours) byHour.getOrPut(t0 + i * 3600) { mutableMapOf() }[key] = value
@@ -78,6 +79,8 @@ class WeatherGovProvider(private val http: HttpClient, private val base: String 
     }
 
     companion object {
+        /** A validTime range longer than this is clamped, so a bad response cannot expand without bound. */
+        const val MAX_RANGE_HOURS = 24L * 14
         private val KEYS = listOf(
             "temperature", "apparentTemperature", "dewpoint", "relativeHumidity", "skyCover",
             "windSpeed", "probabilityOfPrecipitation", "visibility", "weather",

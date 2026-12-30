@@ -32,6 +32,7 @@ class FakeGateway(private val clock: Clock) : CalendarGateway {
     val failUpdatesFor = mutableSetOf<String>()
     val otherSeen = mutableMapOf<String, List<Reminder>>()
     var failCalendarLookup = false
+    var updateAttempts = 0
 
     private fun key(c: String, id: String) = "$c|$id"
     fun addCalendar(name: String, id: String) { calendars[name.lowercase()] = id }
@@ -62,6 +63,7 @@ class FakeGateway(private val clock: Clock) : CalendarGateway {
 
     override fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?, otherReminders: List<Reminder>) {
         otherSeen[eventId] = otherReminders
+        updateAttempts++
         if (eventId in failUpdatesFor) throw java.io.IOException("write failed for $eventId")
         updates += Triple(eventId, title, description)
         val e = events[key(calendarId, eventId)]!!
