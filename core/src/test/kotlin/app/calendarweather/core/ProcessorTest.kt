@@ -411,4 +411,71 @@ class ProcessorTest {
         p(true).processDay(0); assertEquals(2, provider.fetches)   // forced
         p(false).processDay(0); assertEquals(2, provider.fetches)  // the flag did not stick
     }
+
+    // ---- review round 2 ----
+
+    private fun loggingProcessor(logs: MutableList<String>, astro: AstroProvider? = null, geo: Geocoding? = null) =
+        EventProcessor(gw, ForecastService(TierSelector(listOf(provider)), astro, clock), LocationResolver(settings, geo, store) { logs += it },
+            settings, clock, store, { logs += it })
+
+    @Test fun astroFailureReachesTheRunLogThroughTheProcessor() {
+        val logs = mutableListOf<String>()
+        gw.put(ev("s", cal = "astro", title = "Imaging"))
+        loggingProcessor(logs, astro = object : AstroProvider {
+            override fun fetch(lat: Double, lon: Double): List<AstroPoint> = throw ProviderException("down")
+        }).processDay(0)
+        assertTrue(logs.any { it.contains("7Timer failed") }, logs.toString())
+        assertEquals(1, gw.updates.size) // the event is still written
+    }
+
+    @Test fun lockSkippedRunsAreReportedAsProblems() {
+        EventProcessor.lock.lock()
+        try {
+            val t = Thread { proc.processDay(0); sync.poll() }
+            t.start(); t.join()
+        } finally { EventProcessor.lock.unlock() }
+        assertEquals(2, proc.problems.size)
+        assertTrue(proc.problems.all { it.contains("another run is active") })
+    }
+
+    @Test fun locationTextNeverReachesTheLog() {
+        val logs = mutableListOf<String>()
+        gw.put(ev("a", color = "7", loc = "Secret Street 1, Hometown"))
+        loggingProcessor(logs, geo = Geocoding { null }).processDay(0)
+        assertTrue(logs.any { it.contains("geocoder found no match") }, logs.toString())
+        assertTrue(logs.any { it.contains("using the default location") })
+        assertTrue(logs.none { it.contains("Secret") || it.contains("Hometown") }, logs.toString())
+        val failing = mutableListOf<String>()
+        LocationResolver(settings, Geocoding { throw java.io.IOException("offline") }, MemoryStore()) { failing += it }.resolve("Secret Street 1")
+        assertTrue(failing.none { it.contains("Secret") })
+    }
+
+    @Test fun duplicateOverrideTextKeepsLineOrderSoLastLineWins() {
+        val p = parseOverrides(listOf("PARK; 1.0; 1.0", "ZOO; 2.0; 2.0", "PARK; 3.0; 3.0", "", "bad line", "X; 99; 0").joinToString(System.lineSeparator()))
+        assertEquals(listOf("ZOO", "PARK"), p.overrides.keys.toList())
+        assertEquals(2, p.problems.size)
+        assertTrue(p.problems.all { !it.contains("bad line") }, "problem text must not echo the line")
+        val s = settings.copy(locationOverrides = p.overrides)
+        // both keys match: the later line (PARK) wins
+        assertEquals(Coordinates(3.0, 3.0), LocationResolver(s, null, MemoryStore()).resolve("zoo by the park"))
+    }
+
+    @Test fun tierFallbackIsLoggedWithCause() {
+        val logs = mutableListOf<String>()
+        val h = FakeHttp(mapOf(
+            "https://api.weather.gov/points/" to HttpResponse(200, "not json"),
+            "https://api.open-meteo.com" to HttpResponse(200, fixture("om-nyc.json")),
+        ))
+        val s = TierSelector(listOf(WeatherGovProvider(h), OpenMeteoProvider(h))).fetch(40.7128, -74.006) { logs += it }
+        assertEquals("Open-Meteo", s.source)
+        val line = logs.single()
+        assertTrue(line.startsWith("weather.gov:") && line.endsWith("used Open-Meteo"), line)
+        assertTrue(line.contains("cause:") && line.contains("Exception"), line)
+    }
+
+    @Test fun finalFailureKeepsCauses() {
+        val h = FakeHttp(mapOf("https://api.open-meteo.com" to HttpResponse(200, "garbage")))
+        val e = assertThrows(ProviderException::class.java) { TierSelector(listOf(OpenMeteoProvider(h))).fetch(41.9, 12.5) }
+        assertTrue(e.message!!.contains("cause:"), e.message)
+    }
 }

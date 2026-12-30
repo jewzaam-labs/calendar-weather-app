@@ -29,6 +29,12 @@ data class Coordinates(val lat: Double, val lon: Double)
 
 class ProviderException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** Exception text for logs: class, message and the first line of the cause, so wrapped failures keep their root. */
+fun Throwable.describe(): String {
+    val c = cause?.let { " (cause: ${it.javaClass.simpleName}: ${it.message?.lineSequence()?.firstOrNull()})" } ?: ""
+    return "${javaClass.simpleName}: $message$c"
+}
+
 interface WeatherProvider {
     val name: String
     /** False when the point is outside this provider's coverage; the tier is then skipped. */

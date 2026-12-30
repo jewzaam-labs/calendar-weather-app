@@ -20,22 +20,22 @@ class ForecastService(
 
     @Synchronized
     /** With [force] the cached entry is ignored (but refreshed). */
-    fun forecast(c: Coordinates, force: Boolean = false): Series {
+    fun forecast(c: Coordinates, force: Boolean = false, log: (String) -> Unit = this.log): Series {
         val k = key(c.lat, c.lon)
         val now = clock.now()
         series[k]?.takeIf { !force && Duration.between(it.at, now) < ttl }?.let { return it.value }
-        return tiers.fetch(c.lat, c.lon).also { series[k] = Entry(now, it) }
+        return tiers.fetch(c.lat, c.lon, log).also { series[k] = Entry(now, it) }
     }
 
     /** Null when no astro provider is configured or the call fails (extras are optional). */
     @Synchronized
-    fun astro(c: Coordinates, force: Boolean = false): List<AstroPoint>? {
+    fun astro(c: Coordinates, force: Boolean = false, log: (String) -> Unit = this.log): List<AstroPoint>? {
         val a = astro ?: return null
         val k = key(c.lat, c.lon)
         val now = clock.now()
         astroCache[k]?.takeIf { !force && Duration.between(it.at, now) < ttl }?.let { return it.value }
         return try { a.fetch(c.lat, c.lon).also { astroCache[k] = Entry(now, it) } } catch (e: Exception) {
-            log("7Timer failed, no seeing or transparency: $e")
+            log("7Timer failed, no seeing or transparency: ${e.describe()}")
             null
         }
     }

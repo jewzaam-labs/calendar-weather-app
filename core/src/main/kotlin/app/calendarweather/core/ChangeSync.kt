@@ -18,7 +18,7 @@ class ChangeSync(
 
     /** Returns false when another run held the lock (nothing was fetched). */
     fun poll(): Boolean {
-        if (!EventProcessor.lock.tryLock()) { log("another run is active, skipping sync poll"); return false }
+        if (!EventProcessor.lock.tryLock()) { processor.recordProblem("another run is active, skipped the change poll"); return false }
         try {
             for ((id, kind) in processor.calendars()) {
                 // one failing calendar must not stop the others; its token stays, so it is retried next poll

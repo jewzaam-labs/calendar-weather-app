@@ -33,8 +33,30 @@ class LocationResolver(
         if (found != null) return found
         val key = "geo|$up"
         store.get(key)?.let { s -> val p = s.split(","); return Coordinates(p[0].toDouble(), p[1].toDouble()) }
-        val c = try { geocoder?.lookup(location) } catch (e: Exception) { log("geocoder failed for '$location': $e"); null } ?: return null
+        val c = try {
+            geocoder?.lookup(location).also { if (it == null && geocoder != null) log("geocoder found no match") }
+        } catch (e: Exception) { log("geocoder failed: ${e.describe()}"); null } ?: return null
         store.put(key, "${c.lat},${c.lon}")
         return c
     }
+}
+
+class ParsedOverrides(val overrides: Map<String, Coordinates>, val problems: List<String>)
+
+/**
+ * One override per line, "text; latitude; longitude". The result keeps line order, because the resolver lets the
+ * last matching entry win: a repeated text moves to the position of its last line instead of keeping its first.
+ */
+fun parseOverrides(text: String): ParsedOverrides {
+    val out = linkedMapOf<String, Coordinates>()
+    val problems = mutableListOf<String>()
+    for ((i, line) in text.lines().withIndex()) {
+        if (line.isBlank()) continue
+        val parts = line.split(";").map { it.trim() }
+        val lat = parts.getOrNull(1)?.toDoubleOrNull(); val lon = parts.getOrNull(2)?.toDoubleOrNull()
+        if (parts[0].isNotEmpty() && lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
+            out.remove(parts[0]); out[parts[0]] = Coordinates(lat, lon)
+        } else problems += "location override on line ${i + 1} ignored (expected 'text; latitude; longitude')"
+    }
+    return ParsedOverrides(out, problems)
 }

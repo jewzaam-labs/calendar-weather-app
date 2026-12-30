@@ -64,7 +64,7 @@ class EventProcessor(
 
     /** Old process_events(days_from_today): window is [target-1h, target+24h]. Aborts when another run holds the lock. */
     fun processDay(daysFromToday: Int) {
-        if (!lock.tryLock()) { log("another run is active, aborting process_events($daysFromToday)"); return }
+        if (!lock.tryLock()) { recordProblem("another run is active, skipped process_events($daysFromToday)"); return }
         try {
             val target = clock.now().plus(Duration.ofDays(daysFromToday.toLong()))
             for ((id, kind) in calendars()) {
@@ -105,7 +105,7 @@ class EventProcessor(
             // remembered only after the write succeeded, so a failed write is retried on the next change
             store.put(fpKey(e.calendarId, e.id), fingerprint(kind, e))
         } catch (ex: Exception) {
-            recordProblem("event ${e.id}: $ex")
+            recordProblem("event ${e.id}: ${ex.describe()}")
             var t = e.title.split(settings.delimiterTitleError)[0].trim() + settings.delimiterTitleError
             var d = e.description.split(settings.delimiterDescError)[0].trim() + settings.delimiterDescError
             d += "\nError At: ${stamp()}\n$ex"
@@ -131,9 +131,9 @@ class EventProcessor(
     /** Port of weatherservice_get_forecast. */
     fun hoursFor(kind: CalKind, e: CalEvent): List<HourWeather> {
         val coords = locator.resolve(e.location) ?: settings.defaultLocation?.also {
-            log("location '${e.location}' not resolved for event ${e.id}, using the default location")
+            log("location of event ${e.id} not resolved, using the default location")
         } ?: throw IllegalStateException("Location not resolved and no default location set")
-        val series = forecasts.forecast(coords, forceRefresh)
+        val series = forecasts.forecast(coords, forceRefresh, log)
         val startHour = e.start.truncatedTo(java.time.temporal.ChronoUnit.HOURS).epochSecond
         val count = max(1, floor((e.end.epochSecond - e.start.epochSecond) / 3600.0).toInt())
         val idx = series.points.indexOfFirst { it.epochSec == startHour }
@@ -141,7 +141,7 @@ class EventProcessor(
         // hours past the end of the forecast are dropped (the old script failed), as are hours without a temperature
         val pts = series.points.subList(idx, minOf(series.points.size, idx + count)).filter { it.tempC != null }
         val sun = SunCalc.compute(coords.lat, coords.lon, SunCalc.solarDateOf(e.start, coords.lon))
-        val astro = if (kind == CalKind.ASTRONOMY) forecasts.astro(coords, forceRefresh) else null
+        val astro = if (kind == CalKind.ASTRONOMY) forecasts.astro(coords, forceRefresh, log) else null
         return pts.mapIndexed { i, p ->
             val tod = timeOfDay(sun, e.start.plus(Duration.ofHours(i.toLong())))
             val conditions = getConditionsFor(p.condition ?: "")
