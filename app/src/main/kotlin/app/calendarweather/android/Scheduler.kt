@@ -22,7 +22,7 @@ object Scheduler {
             try {
                 val pending = wm.getWorkInfosByTag("daily").get().any { !it.state.isFinished }
                 if (!pending) scheduleDaily(context, "daily-a")
-            } catch (e: Exception) { Log.e(TAG, "could not check or schedule the daily job", e) }
+            } catch (e: Exception) { Log.e(TAG, "could not check or schedule the daily job: ${e.javaClass.simpleName}") }
         }.start()
     }
 

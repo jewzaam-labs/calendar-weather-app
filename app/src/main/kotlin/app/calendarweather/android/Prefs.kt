@@ -5,6 +5,7 @@ import app.calendarweather.core.ClothingJson
 import app.calendarweather.core.Coordinates
 import app.calendarweather.core.DEFAULT_RUN_PROFILE
 import app.calendarweather.core.Settings
+import app.calendarweather.core.parseOverrides
 import app.calendarweather.core.StateStore
 
 /** StateStore on SharedPreferences: sync tokens, fingerprints, geocode cache. */
@@ -40,14 +41,9 @@ class SettingsRepo(context: Context) {
     /** Settings plus a message for every part that was not applied (bad override line, bad coordinates, bad profile). */
     fun parse(): Parsed {
         val problems = mutableListOf<String>()
-        val over = linkedMapOf<String, Coordinates>()
-        for (line in overrides.lines()) {
-            if (line.isBlank()) continue
-            val parts = line.split(";").map { it.trim() }
-            val lat = parts.getOrNull(1)?.toDoubleOrNull(); val lon = parts.getOrNull(2)?.toDoubleOrNull()
-            if (parts[0].isNotEmpty() && lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) over[parts[0]] = Coordinates(lat, lon)
-            else problems += "location override ignored (expected 'text; latitude; longitude'): $line"
-        }
+        val po = parseOverrides(overrides)
+        problems += po.problems
+        val over = po.overrides
         val dl = defaultLat.trim().toDoubleOrNull(); val dn = defaultLon.trim().toDoubleOrNull()
         if ((defaultLat.isNotBlank() || defaultLon.isNotBlank()) && (dl == null || dn == null || dl !in -90.0..90.0 || dn !in -180.0..180.0))
             problems += "default location ignored, latitude and longitude must both be valid numbers"

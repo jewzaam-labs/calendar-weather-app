@@ -1,6 +1,7 @@
 package app.calendarweather.android
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.location.Geocoder
 import android.util.Log
 import app.calendarweather.core.*
@@ -22,7 +23,9 @@ object Runner {
     /** Runs [action], records it in the run history and Logcat, and reports the outcome to the caller. */
     suspend fun run(context: Context, action: Action): RunResult = withContext(Dispatchers.IO) {
         val lines = mutableListOf<String>()
-        val log = { m: String -> Log.i(TAG, m); synchronized(lines) { lines += m } }
+        val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        // Logcat is shared storage: only debuggable builds get the text, which may name calendars or hold errors. Release builds get counts.
+        val log = { m: String -> if (debuggable) Log.d(TAG, m); synchronized(lines) { lines += m } }
         val repo = SettingsRepo(context)
         var status = Status.OK
         try {
@@ -32,16 +35,19 @@ object Runner {
                 is AuthState.Error -> { log("Authorization failed (will retry): ${auth.cause}"); status = Status.FAILED }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "run $action failed", e)
+            Log.e(TAG, "run $action failed: ${e.javaClass.simpleName}")
             log("FAILED: ${e.javaClass.simpleName}: ${e.message}")
             status = Status.FAILED
         }
         if (status == Status.PARTIAL) log("PARTIAL: some events or calendars failed, see PROBLEM lines")
         // a quiet change poll adds nothing worth keeping and must not push real runs out of the history
         val quiet = action == Action.SYNC && status == Status.OK && lines.all { it == "done" }
+        Log.i(TAG, "run $action: $status, ${lines.size} log lines")
         if (!quiet) {
             val stamp = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ENGLISH))
-            RunLog.add(context, RunEntry(stamp, action.name, status, lines.toList()))
+            // the history is only a record: failing to write it must not hide the outcome from the caller
+            try { RunLog.add(context, RunEntry(stamp, action.name, status, lines.toList())) }
+            catch (e: Exception) { Log.e(TAG, "could not write the run history: ${e.javaClass.simpleName}") }
         }
         RunResult(status, lines)
     }

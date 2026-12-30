@@ -120,7 +120,23 @@ private fun SettingsScreen() {
     Text("Clothing rules and title patterns are edited on the profiles screen.", style = MaterialTheme.typography.bodySmall)
 }
 
-private class RuleRow(var where: String = "", var what: String = "", var min: String = "", var max: String = "", var cond: String = "")
+private const val MAX_IMPORT_BYTES = 1_000_000
+
+/** Reads at most [limit] bytes, so a huge file cannot exhaust memory. */
+private fun readAtMost(input: java.io.InputStream, limit: Int): String {
+    val buf = ByteArray(limit)
+    var n = 0
+    while (n < limit) { val r = input.read(buf, n, limit - n); if (r < 0) break; n += r }
+    return String(buf, 0, n, Charsets.UTF_8)
+}
+
+private class RuleRow(where: String = "", what: String = "", min: String = "", max: String = "", cond: String = "") {
+    var where by mutableStateOf(where)
+    var what by mutableStateOf(what)
+    var min by mutableStateOf(min)
+    var max by mutableStateOf(max)
+    var cond by mutableStateOf(cond)
+}
 
 private class ProfileEdit(p: ClothingProfile) {
     var name by mutableStateOf(p.name)
@@ -130,6 +146,17 @@ private class ProfileEdit(p: ClothingProfile) {
     var areas by mutableStateOf(p.areas.joinToString(", "))
     val rules = mutableStateListOf<RuleRow>().also { l ->
         p.rules.forEach { l += RuleRow(it.where, it.what, it.minF?.let(::jsNum) ?: "", it.maxF?.let(::jsNum) ?: "", it.condition ?: "") }
+    }
+
+    /** Non-blank number fields that do not parse. They must be reported, not read as 0 or as an open bound. */
+    fun numberProblems(): List<String> {
+        val out = mutableListOf<String>()
+        if (offset.isNotBlank() && offset.trim().toDoubleOrNull() == null) out += "profile '${name.trim()}': temperature offset is not a number"
+        rules.forEachIndexed { i, r ->
+            if (r.min.isNotBlank() && r.min.trim().toDoubleOrNull() == null) out += "profile '${name.trim()}', rule ${i + 1}: min is not a number"
+            if (r.max.isNotBlank() && r.max.trim().toDoubleOrNull() == null) out += "profile '${name.trim()}', rule ${i + 1}: max is not a number"
+        }
+        return out
     }
 
     fun build(): ClothingProfile = ClothingProfile(
@@ -157,18 +184,30 @@ private fun ProfilesScreen() {
     val edits = remember { mutableStateListOf<ProfileEdit>().also { l -> loaded.profiles.forEach { l += ProfileEdit(it) } } }
     var messages by remember { mutableStateOf(loaded.errors.map { "Stored profiles have problems: $it" }) }
 
+    fun validate(): List<String> = edits.flatMap { it.numberProblems() } + problems(edits.map { it.build() })
+
     fun save() {
         val list = edits.map { it.build() }
-        val errs = problems(list)
+        val errs = validate()
         messages = if (errs.isEmpty()) { repo.profilesJson = ClothingJson.export(list); listOf("Saved.") } else errs
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-        uri?.let { ctx.contentResolver.openOutputStream(it)?.use { o -> o.write(ClothingJson.export(edits.map { p -> p.build() }).toByteArray()) } }
+        uri ?: return@rememberLauncherForActivityResult
+        val errs = validate()
+        messages = if (errs.isNotEmpty()) listOf("Export refused, fix these first:") + errs else try {
+            ctx.contentResolver.openOutputStream(uri)?.use { o -> o.write(ClothingJson.export(edits.map { p -> p.build() }).toByteArray()) }
+                ?: throw java.io.IOException("no output stream")
+            listOf("Exported.")
+        } catch (e: Exception) { listOf("Export failed: ${e.javaClass.simpleName}") }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
-        val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } ?: ""
+        val text = try {
+            ctx.contentResolver.openInputStream(uri)?.use { readAtMost(it, MAX_IMPORT_BYTES + 1) }
+                ?: throw java.io.IOException("no input stream")
+        } catch (e: Exception) { messages = listOf("Import failed: ${e.javaClass.simpleName}"); return@rememberLauncherForActivityResult }
+        if (text.length > MAX_IMPORT_BYTES) { messages = listOf("Import refused: file is larger than 1 MB."); return@rememberLauncherForActivityResult }
         val r = ClothingJson.import(text)
         val errs = r.errors + problems(r.profiles).filter { it !in r.errors }
         if (errs.isEmpty()) {
@@ -184,7 +223,8 @@ private fun ProfilesScreen() {
         OutlinedButton(onClick = { export.launch("clothing-profiles.json") }) { Text("Export") }
     }
     messages.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-    edits.forEachIndexed { i, p ->
+    edits.toList().forEach { p ->
+      key(p) {
         Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             Column(Modifier.padding(8.dp)) {
                 Field("Name", p.name) { p.name = it }
@@ -193,27 +233,25 @@ private fun ProfilesScreen() {
                 Field("Areas in display order (comma separated)", p.areas) { p.areas = it }
                 Row { Checkbox(p.isRun, { p.isRun = it }); Text("Run profile (reminders and race reminder)") }
                 Text("Rules: area, item, min F (blank open), max F (blank open), condition flag")
-                p.rules.forEachIndexed { j, r ->
-                    var tick by remember { mutableIntStateOf(0) }
-                    key(tick, j) {
+                p.rules.toList().forEach { r ->
+                    key(r) { // rows are keyed by the object, so deleting one never leaves its text on a neighbour
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            var w by remember { mutableStateOf(r.where) }; var t by remember { mutableStateOf(r.what) }
-                            var mn by remember { mutableStateOf(r.min) }; var mx by remember { mutableStateOf(r.max) }; var c by remember { mutableStateOf(r.cond) }
-                            OutlinedTextField(w, { w = it; r.where = it }, Modifier.weight(1f), singleLine = true, label = { Text("area") })
-                            OutlinedTextField(t, { t = it; r.what = it }, Modifier.weight(1.4f), singleLine = true, label = { Text("item") })
-                            OutlinedTextField(mn, { mn = it; r.min = it }, Modifier.weight(0.7f), singleLine = true, label = { Text("min") })
-                            OutlinedTextField(mx, { mx = it; r.max = it }, Modifier.weight(0.7f), singleLine = true, label = { Text("max") })
-                            OutlinedTextField(c, { c = it; r.cond = it }, Modifier.weight(1.2f), singleLine = true, label = { Text("cond") })
+                            OutlinedTextField(r.where, { r.where = it }, Modifier.weight(1f), singleLine = true, label = { Text("area") })
+                            OutlinedTextField(r.what, { r.what = it }, Modifier.weight(1.4f), singleLine = true, label = { Text("item") })
+                            OutlinedTextField(r.min, { r.min = it }, Modifier.weight(0.7f), singleLine = true, label = { Text("min") })
+                            OutlinedTextField(r.max, { r.max = it }, Modifier.weight(0.7f), singleLine = true, label = { Text("max") })
+                            OutlinedTextField(r.cond, { r.cond = it }, Modifier.weight(1.2f), singleLine = true, label = { Text("cond") })
                         }
+                        TextButton(onClick = { p.rules.remove(r) }) { Text("Delete rule") }
                     }
-                    TextButton(onClick = { p.rules.removeAt(j) }) { Text("Delete rule") }
                 }
                 Row {
                     TextButton(onClick = { p.rules += RuleRow(where = p.areas.split(",").firstOrNull()?.trim() ?: "") }) { Text("Add rule") }
-                    TextButton(onClick = { edits.removeAt(i) }) { Text("Delete profile") }
+                    TextButton(onClick = { edits.remove(p) }) { Text("Delete profile") }
                 }
             }
         }
+      }
     }
     OutlinedButton(onClick = { edits += ProfileEdit(ClothingProfile("New", "")) }) { Text("Add profile") }
 }

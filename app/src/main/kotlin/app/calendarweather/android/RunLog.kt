@@ -11,7 +11,7 @@ data class RunEntry(val time: String, val action: String, val status: Status, va
 
 const val TAG = "CalendarWeather"
 
-/** Bounded run history in app storage, one JSON object per line, newest last. */
+/** Bounded run history in the app-private files directory (not readable by other apps, not backed up), newest last. */
 object RunLog {
     const val MAX_ENTRIES = 50
 
@@ -21,7 +21,8 @@ object RunLog {
     fun add(c: Context, e: RunEntry) {
         val line = buildJsonObject {
             put("time", e.time); put("action", e.action); put("status", e.status.name)
-            putJsonArray("lines") { e.lines.forEach { add(it) } }
+            // one line per entry in the display: no embedded line breaks
+            putJsonArray("lines") { e.lines.forEach { add(it.replace(Regex("[\r\n]+"), " / ")) } }
         }.toString()
         val keep = readLines(c).takeLast(MAX_ENTRIES - 1) + line
         file(c).writeText(keep.joinToString("\n") + "\n")
@@ -35,7 +36,7 @@ object RunLog {
             val o = Json.parseToJsonElement(it).jsonObject
             RunEntry(o["time"]!!.jsonPrimitive.content, o["action"]!!.jsonPrimitive.content,
                 Status.valueOf(o["status"]!!.jsonPrimitive.content), o["lines"]!!.jsonArray.map { l -> l.jsonPrimitive.content })
-        } catch (ex: Exception) { Log.w(TAG, "skipping unreadable run log line: $ex"); null }
+        } catch (ex: Exception) { Log.w(TAG, "skipping unreadable run log line: ${ex.javaClass.simpleName}"); null }
     }
 
     fun text(c: Context, n: Int = 10): String =
