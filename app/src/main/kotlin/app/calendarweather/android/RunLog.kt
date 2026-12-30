@@ -1,0 +1,44 @@
+package app.calendarweather.android
+
+import android.content.Context
+import android.util.Log
+import kotlinx.serialization.json.*
+import java.io.File
+
+enum class Status { OK, PARTIAL, FAILED, NOT_SIGNED_IN }
+
+data class RunEntry(val time: String, val action: String, val status: Status, val lines: List<String>)
+
+const val TAG = "CalendarWeather"
+
+/** Bounded run history in app storage, one JSON object per line, newest last. */
+object RunLog {
+    const val MAX_ENTRIES = 50
+
+    private fun file(c: Context) = File(c.filesDir, "runlog.jsonl")
+
+    @Synchronized
+    fun add(c: Context, e: RunEntry) {
+        val line = buildJsonObject {
+            put("time", e.time); put("action", e.action); put("status", e.status.name)
+            putJsonArray("lines") { e.lines.forEach { add(it) } }
+        }.toString()
+        val keep = readLines(c).takeLast(MAX_ENTRIES - 1) + line
+        file(c).writeText(keep.joinToString("\n") + "\n")
+    }
+
+    private fun readLines(c: Context) = if (file(c).exists()) file(c).readLines().filter { it.isNotBlank() } else emptyList()
+
+    @Synchronized
+    fun recent(c: Context, n: Int): List<RunEntry> = readLines(c).takeLast(n).reversed().mapNotNull {
+        try {
+            val o = Json.parseToJsonElement(it).jsonObject
+            RunEntry(o["time"]!!.jsonPrimitive.content, o["action"]!!.jsonPrimitive.content,
+                Status.valueOf(o["status"]!!.jsonPrimitive.content), o["lines"]!!.jsonArray.map { l -> l.jsonPrimitive.content })
+        } catch (ex: Exception) { Log.w(TAG, "skipping unreadable run log line: $ex"); null }
+    }
+
+    fun text(c: Context, n: Int = 10): String =
+        recent(c, n).joinToString("\n\n") { "${it.time}  ${it.action}  ${it.status}\n" + it.lines.joinToString("\n") }
+            .ifEmpty { "No run yet." }
+}

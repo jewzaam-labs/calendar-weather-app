@@ -11,6 +11,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+class ApiException(val code: Int, message: String) : IOException(message)
+
 /** Google Calendar REST v3 over OkHttp. Not exercised against the real service by the unit tests. */
 class GoogleCalendarGateway(private val token: String, private val zone: ZoneId) : CalendarGateway {
     private val base = "https://www.googleapis.com/calendar/v3"
@@ -18,8 +20,7 @@ class GoogleCalendarGateway(private val token: String, private val zone: ZoneId)
 
     private fun call(req: Request): JsonObject = okHttp.newCall(req).execute().use { r ->
         val body = r.body.string()
-        if (r.code == 410) throw SyncGoneException()
-        if (!r.isSuccessful) throw IOException("Calendar API HTTP ${r.code}: ${body.take(200)}")
+        if (!r.isSuccessful) throw ApiException(r.code, "Calendar API HTTP ${r.code}: ${body.take(200)}")
         if (body.isEmpty()) JsonObject(emptyMap()) else Json.parseToJsonElement(body).jsonObject
     }
 
@@ -67,9 +68,14 @@ class GoogleCalendarGateway(private val token: String, private val zone: ZoneId)
         }.first.filter { !it.cancelled }
 
     override fun sync(calendarId: String, syncToken: String?, timeMin: Instant, timeMax: Instant): SyncResult {
-        val (items, next) = events(calendarId) {
-            if (syncToken != null) addQueryParameter("syncToken", syncToken)
-            else { addQueryParameter("timeMin", timeMin.toString()); addQueryParameter("timeMax", timeMax.toString()) }
+        val (items, next) = try {
+            events(calendarId) {
+                if (syncToken != null) addQueryParameter("syncToken", syncToken)
+                else { addQueryParameter("timeMin", timeMin.toString()); addQueryParameter("timeMax", timeMax.toString()) }
+            }
+        } catch (e: ApiException) {
+            // 410 means the sync token is gone; it is meaningful only for the sync list call
+            if (e.code == 410 && syncToken != null) throw SyncGoneException() else throw e
         }
         return SyncResult(items, next ?: throw IOException("No nextSyncToken in response"))
     }

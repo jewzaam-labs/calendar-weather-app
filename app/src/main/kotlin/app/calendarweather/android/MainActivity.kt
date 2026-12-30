@@ -61,31 +61,35 @@ private fun Home() {
     val repo = remember { SettingsRepo(ctx) }
     val scope = rememberCoroutineScope()
     var signedIn by remember { mutableStateOf<Boolean?>(null) }
-    var log by remember { mutableStateOf(repo.lastLog) }
+    var log by remember { mutableStateOf(RunLog.text(ctx)) }
+    var authError by remember { mutableStateOf<String?>(null) }
+    fun apply(s: AuthState) { signedIn = s is AuthState.Token; authError = (s as? AuthState.Error)?.cause?.toString() }
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-        scope.launch { signedIn = Auth.token(ctx) != null }
+        scope.launch { apply(Auth.state(ctx)) }
     }
-    LaunchedEffect(Unit) { signedIn = Auth.token(ctx) != null }
+    LaunchedEffect(Unit) { apply(Auth.state(ctx)) }
 
     Text("Google Calendar: " + when (signedIn) { true -> "authorized"; false -> "not authorized"; null -> "checking" })
+    authError?.let { Text("Authorization check failed: $it") }
     Button(onClick = {
         scope.launch {
-            val r = Auth.result(ctx)
-            if (r?.hasResolution() == true) consent.launch(IntentSenderRequest.Builder(r.pendingIntent!!.intentSender).build())
-            else signedIn = r?.accessToken != null
+            when (val s = Auth.state(ctx)) {
+                is AuthState.NeedsConsent -> s.result.pendingIntent?.let { consent.launch(IntentSenderRequest.Builder(it.intentSender).build()) }
+                else -> apply(s)
+            }
         }
     }) { Text("Sign in with Google") }
     Spacer(Modifier.height(8.dp))
     Text("Update now")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((label, a) in listOf("Today" to Action.TODAY, "Tomorrow" to Action.TOMORROW, "Future" to Action.FUTURE)) {
-            Button(onClick = { scope.launch { Runner.run(ctx, a); log = repo.lastLog } }) { Text(label) }
+            Button(onClick = { scope.launch { Runner.run(ctx, a); log = RunLog.text(ctx) } }) { Text(label) }
         }
     }
-    Button(onClick = { scope.launch { Runner.run(ctx, Action.REFRESH_ALL); log = repo.lastLog } }) { Text("Refresh all now") }
+    Button(onClick = { scope.launch { Runner.run(ctx, Action.REFRESH_ALL); log = RunLog.text(ctx) } }) { Text("Refresh all now") }
     Spacer(Modifier.height(12.dp))
-    Text("Last run log", style = MaterialTheme.typography.titleSmall)
-    OutlinedButton(onClick = { log = repo.lastLog }) { Text("Reload log") }
+    Text("Run history (latest first, last 10 of up to ${RunLog.MAX_ENTRIES})", style = MaterialTheme.typography.titleSmall)
+    OutlinedButton(onClick = { log = RunLog.text(ctx) }) { Text("Reload log") }
     Text(log, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -112,6 +116,7 @@ private fun SettingsScreen() {
     Field("Default latitude", dlat) { dlat = it; repo.defaultLat = it }
     Field("Default longitude", dlon) { dlon = it; repo.defaultLon = it }
     Field("Location overrides: text; latitude; longitude (one per line)", over, 4) { over = it; repo.overrides = it }
+    repo.parse().problems.forEach { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     Text("Clothing rules and title patterns are edited on the profiles screen.", style = MaterialTheme.typography.bodySmall)
 }
 
@@ -148,8 +153,9 @@ private fun problems(list: List<ClothingProfile>): List<String> {
 private fun ProfilesScreen() {
     val ctx = LocalContext.current
     val repo = remember { SettingsRepo(ctx) }
-    val edits = remember { mutableStateListOf<ProfileEdit>().also { l -> ClothingJson.import(repo.profilesJson).profiles.forEach { l += ProfileEdit(it) } } }
-    var messages by remember { mutableStateOf(listOf<String>()) }
+    val loaded = remember { ClothingJson.import(repo.profilesJson) }
+    val edits = remember { mutableStateListOf<ProfileEdit>().also { l -> loaded.profiles.forEach { l += ProfileEdit(it) } } }
+    var messages by remember { mutableStateOf(loaded.errors.map { "Stored profiles have problems: $it" }) }
 
     fun save() {
         val list = edits.map { it.build() }

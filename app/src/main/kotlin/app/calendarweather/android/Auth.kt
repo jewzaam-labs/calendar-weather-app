@@ -1,8 +1,6 @@
 package app.calendarweather.android
 
-import android.app.Activity
 import android.content.Context
-import android.content.IntentSender
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -12,22 +10,26 @@ import kotlin.coroutines.resume
 
 const val CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 
-/** The calendar names list needs calendar.readonly as well; both scopes are requested together. */
+/** The calendar names list needs calendar.calendarlist.readonly as well; both scopes are requested together. */
 private val request = AuthorizationRequest.builder()
     .setRequestedScopes(listOf(Scope(CALENDAR_SCOPE), Scope("https://www.googleapis.com/auth/calendar.calendarlist.readonly")))
     .build()
 
+sealed interface AuthState {
+    class Token(val value: String) : AuthState
+    /** The user has not granted access (yet): this one needs the consent screen. */
+    class NeedsConsent(val result: AuthorizationResult) : AuthState
+    /** Authorization itself failed (Play services, network): not the same as signed out, and worth a retry. */
+    class Error(val cause: Exception) : AuthState
+}
+
 object Auth {
-    /** Silent authorize. Returns the access token, or null when the user still has to consent. */
-    suspend fun token(context: Context): String? = result(context)?.takeUnless { it.hasResolution() }?.accessToken
-
-    /** Result for UI use: if [AuthorizationResult.hasResolution] the caller launches its pending intent. */
-    suspend fun result(context: Context): AuthorizationResult? = suspendCancellableCoroutine { c ->
+    suspend fun state(context: Context): AuthState = suspendCancellableCoroutine { c ->
         Identity.getAuthorizationClient(context).authorize(request)
-            .addOnSuccessListener { c.resume(it) }
-            .addOnFailureListener { c.resume(null) }
+            .addOnSuccessListener { r ->
+                val t = r.accessToken
+                c.resume(if (r.hasResolution() || t == null) AuthState.NeedsConsent(r) else AuthState.Token(t))
+            }
+            .addOnFailureListener { c.resume(AuthState.Error(it)) }
     }
-
-    fun launch(activity: Activity, sender: IntentSender, code: Int) =
-        activity.startIntentSenderForResult(sender, code, null, 0, 0, 0)
 }
