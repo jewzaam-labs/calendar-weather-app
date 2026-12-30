@@ -185,7 +185,7 @@ class ProcessorTest {
         assertEquals(1, provider.fetches)
         clock.t = now.plus(Duration.ofMinutes(61)); fs.forecast(Coordinates(1.0, 1.0))
         assertEquals(2, provider.fetches)
-        fs.forceRefresh = true; fs.forecast(Coordinates(1.0, 1.0))
+        fs.forecast(Coordinates(1.0, 1.0), force = true)
         assertEquals(3, provider.fetches)
     }
 
@@ -311,9 +311,104 @@ class ProcessorTest {
     @Test fun forceRefreshReprocessesEverythingInWindow() {
         primeSync()
         val fs = ForecastService(TierSelector(listOf(provider)), null, clock)
-        val p = EventProcessor(gw, fs, LocationResolver(settings, null, store), settings, clock, store)
-        fs.forceRefresh = true
+        val p = EventProcessor(gw, fs, LocationResolver(settings, null, store), settings, clock, store, forceRefresh = true)
         p.processDays((0..5).toList())
         assertEquals(1, gw.updates.size) // the one qualifying event, even though its fingerprint matches
+    }
+
+    // ---- review round 1: isolation, fingerprint ordering, logging ----
+
+    @Test fun oneFailingWriteDoesNotAbortTheDay() {
+        gw.put(ev("bad", color = "7")); gw.put(ev("good", color = "7", startH = 6))
+        gw.failUpdatesFor += "bad"
+        proc.processDay(0)
+        assertEquals(listOf("good"), gw.updates.map { it.first })
+        // the write failure and the failed error-marker write are both recorded, both for the bad event only
+        assertTrue(proc.problems.isNotEmpty() && proc.problems.all { it.contains("bad") })
+    }
+
+    @Test fun missingRunCalendarMarksOnlyThatEvent() {
+        gw.calendars.remove("exercise")
+        gw.put(ev("r", color = "7", title = "Run club")); gw.put(ev("other", color = "7", title = "Picnic", startH = 6))
+        proc.processDay(0)
+        val r = gw.events["main|r"]!!
+        assertTrue(r.title.endsWith("|❌"), r.title)
+        assertTrue(r.description.contains("No calendar named 'Exercise' found."))
+        assertTrue(gw.events["main|other"]!!.title.contains("|🔥"))
+        assertTrue(proc.problems.isNotEmpty())
+    }
+
+    @Test fun missingCalendarNameIsAProblem() {
+        gw.calendars.remove("astronomy")
+        proc.processDay(0)
+        assertTrue(proc.problems.any { it.contains("Astronomy") })
+    }
+
+    @Test fun fingerprintWrittenOnlyAfterSuccessfulWrite() {
+        gw.put(ev("a", color = "7"))
+        gw.failUpdatesFor += "a"
+        proc.processDay(0)
+        assertNull(store.get("fp|main|a"))
+        gw.failUpdatesFor.clear()
+        proc.processDay(0)
+        assertNotNull(store.get("fp|main|a"))
+    }
+
+    @Test fun failedWriteIsRetriedByNextSyncAfterChange() {
+        gw.put(ev("a", color = "7"))
+        gw.failUpdatesFor += "a"
+        sync.poll()
+        assertTrue(gw.updates.isEmpty())
+        assertNull(store.get("fp|main|a"))
+        assertTrue(proc.problems.isNotEmpty())
+        gw.failUpdatesFor.clear()
+        gw.change("main", "a") { it.copy(location = "elsewhere") }
+        sync.poll()
+        assertEquals(listOf("a"), gw.updates.map { it.first })
+    }
+
+    @Test fun syncFailureOnOneEventDoesNotStopOthersOrTheToken() {
+        gw.put(ev("bad", color = "7")); gw.put(ev("good", color = "7", startH = 6))
+        gw.failUpdatesFor += "bad"
+        sync.poll()
+        assertEquals(listOf("good"), gw.updates.map { it.first })
+        assertNotNull(store.get("sync|main"))
+    }
+
+    @Test fun astroFailureIsLogged() {
+        val logs = mutableListOf<String>()
+        val fs = ForecastService(TierSelector(listOf(provider)), object : AstroProvider {
+            override fun fetch(lat: Double, lon: Double): List<AstroPoint> = throw ProviderException("down")
+        }, clock, log = { logs += it })
+        assertNull(fs.astro(Coordinates(1.0, 1.0)))
+        assertTrue(logs.single().contains("7Timer failed"))
+    }
+
+    @Test fun geocoderFailureAndDefaultFallbackAreLogged() {
+        val logs = mutableListOf<String>()
+        val r = LocationResolver(settings, Geocoding { throw java.io.IOException("no network") }, store) { logs += it }
+        assertNull(r.resolve("Some Stadium"))
+        assertTrue(logs.single().contains("geocoder failed") && logs.single().contains("no network"))
+        val logs2 = mutableListOf<String>()
+        val p = EventProcessor(gw, ForecastService(TierSelector(listOf(provider)), null, clock), LocationResolver(settings, null, store), settings, clock, store, { logs2 += it })
+        gw.put(ev("a", color = "7", loc = "Unknown Place")); proc = p
+        p.processDay(0)
+        assertTrue(logs2.any { it.contains("using the default location") })
+    }
+
+    @Test fun badProfilePatternIsLogged() {
+        val logs = mutableListOf<String>()
+        assertNull(matchProfile(listOf(ClothingProfile("bad", "([")), "x") { logs += it })
+        assertTrue(logs.single().contains("bad pattern"))
+    }
+
+    @Test fun forceRefreshIsPerRunNotSharedState() {
+        gw.put(ev("a", cal = "run"))
+        val fs = ForecastService(TierSelector(listOf(provider)), null, clock)
+        fun p(force: Boolean) = EventProcessor(gw, fs, LocationResolver(settings, null, store), settings, clock, store, forceRefresh = force)
+        p(false).processDay(0); assertEquals(1, provider.fetches)
+        p(false).processDay(0); assertEquals(1, provider.fetches)  // cached
+        p(true).processDay(0); assertEquals(2, provider.fetches)   // forced
+        p(false).processDay(0); assertEquals(2, provider.fetches)  // the flag did not stick
     }
 }

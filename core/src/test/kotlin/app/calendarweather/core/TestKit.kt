@@ -29,7 +29,7 @@ class FakeGateway(private val clock: Clock) : CalendarGateway {
     val updates = mutableListOf<Triple<String, String, String>>() // eventId, title, description
     val syncCalls = mutableListOf<String?>()
     val validTokens = mutableSetOf<String>()
-    var requireFullSyncPages = false
+    val failUpdatesFor = mutableSetOf<String>()
 
     private fun key(c: String, id: String) = "$c|$id"
     fun addCalendar(name: String, id: String) { calendars[name.lowercase()] = id }
@@ -56,6 +56,7 @@ class FakeGateway(private val clock: Clock) : CalendarGateway {
     }
 
     override fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?) {
+        if (eventId in failUpdatesFor) throw java.io.IOException("write failed for $eventId")
         updates += Triple(eventId, title, description)
         val e = events[key(calendarId, eventId)]!!
         put(e.copy(title = title, description = description, popupReminders = reminders ?: e.popupReminders))

@@ -20,7 +20,16 @@ class EventProcessor(
     private val clock: Clock,
     private val store: StateStore,
     private val log: (String) -> Unit = {},
+    /** Per-run intent: ignore cached forecasts. Processors are built per run, so nothing is shared. */
+    private val forceRefresh: Boolean = false,
 ) {
+    private val problemList = mutableListOf<String>()
+
+    /** Failures that were isolated to one event or provider during this processor's life; a run with any is partial. */
+    val problems: List<String> get() = synchronized(problemList) { problemList.toList() }
+
+    fun recordProblem(msg: String) { log("PROBLEM: $msg"); synchronized(problemList) { problemList += msg } }
+
     companion object {
         /** In-process stand-in for the old LockService: overlapping runs abort. */
         val lock = ReentrantLock()
@@ -47,9 +56,9 @@ class EventProcessor(
 
     fun calendars(): List<Pair<String, CalKind>> {
         val out = mutableListOf<Pair<String, CalKind>>()
-        for (n in settings.mainCalendars) gw.calendarIdByName(n)?.let { out += it to CalKind.MAIN } ?: log("calendar not found: $n")
-        gw.calendarIdByName(settings.runCalendar)?.let { out += it to CalKind.RUN } ?: log("calendar not found: ${settings.runCalendar}")
-        gw.calendarIdByName(settings.astronomyCalendar)?.let { out += it to CalKind.ASTRONOMY } ?: log("calendar not found: ${settings.astronomyCalendar}")
+        for (n in settings.mainCalendars) gw.calendarIdByName(n)?.let { out += it to CalKind.MAIN } ?: recordProblem("calendar not found: $n")
+        gw.calendarIdByName(settings.runCalendar)?.let { out += it to CalKind.RUN } ?: recordProblem("calendar not found: ${settings.runCalendar}")
+        gw.calendarIdByName(settings.astronomyCalendar)?.let { out += it to CalKind.ASTRONOMY } ?: recordProblem("calendar not found: ${settings.astronomyCalendar}")
         return out
     }
 
@@ -59,10 +68,12 @@ class EventProcessor(
         try {
             val target = clock.now().plus(Duration.ofDays(daysFromToday.toLong()))
             for ((id, kind) in calendars()) {
-                for (e in gw.listEvents(id, target.minus(Duration.ofHours(1)), target.plus(Duration.ofHours(24)))) {
-                    if (e.cancelled || !qualifies(kind, e)) continue
-                    processEvent(kind, e)
-                }
+                try {
+                    for (e in gw.listEvents(id, target.minus(Duration.ofHours(1)), target.plus(Duration.ofHours(24)))) {
+                        if (e.cancelled || !qualifies(kind, e)) continue
+                        try { processEvent(kind, e) } catch (ex: Exception) { recordProblem("event ${e.id} on $id: $ex") }
+                    }
+                } catch (ex: Exception) { recordProblem("listing calendar $id: $ex") }
             }
         } finally { lock.unlock() }
     }
@@ -72,14 +83,13 @@ class EventProcessor(
     fun processEvent(kind: CalKind, e: CalEvent) {
         val base = baseTitle(e)
         // first matching profile wins; like the old code, clothing needs the event to be accepted
-        val profile = matchProfile(settings.profiles, base)?.takeIf { e.accepted }
+        val profile = matchProfile(settings.profiles, base, log)?.takeIf { e.accepted }
         val foundRun = profile?.isRun == true
         val foundRace = foundRun && base.uppercase().contains(settings.raceTitle.uppercase())
-        if (foundRun && gw.calendarIdByName(settings.runCalendar) == null)
-            throw IllegalStateException("No calendar named '${settings.runCalendar}' found.")
         if (!canProcess(e)) return
-        store.put(fpKey(e.calendarId, e.id), fingerprint(kind, e))
         try {
+            if (foundRun && gw.calendarIdByName(settings.runCalendar) == null)
+                throw IllegalStateException("No calendar named '${settings.runCalendar}' found.")
             val weather = hoursFor(kind, e)
             if (weather.isEmpty()) { log("WARNING: no weather data found for event ${e.id}"); return }
             val title = weatherTitle(weather)
@@ -92,13 +102,16 @@ class EventProcessor(
             val t = e.title.split(settings.delimiterTitle)[0].trim() + settings.delimiterTitle + title
             val d = e.description.split(settings.delimiterDesc)[0].trim() + "\n${settings.delimiterDesc}\n" + desc
             gw.update(e.calendarId, e.id, t, d, reminders)
+            // remembered only after the write succeeded, so a failed write is retried on the next change
+            store.put(fpKey(e.calendarId, e.id), fingerprint(kind, e))
         } catch (ex: Exception) {
-            log("ERROR: $ex")
+            recordProblem("event ${e.id}: $ex")
             var t = e.title.split(settings.delimiterTitleError)[0].trim() + settings.delimiterTitleError
             var d = e.description.split(settings.delimiterDescError)[0].trim() + settings.delimiterDescError
             d += "\nError At: ${stamp()}\n$ex"
             if (e.location.isBlank()) { t += Emoji.get("misc", "location"); d += "\nMissing location!" }
             gw.update(e.calendarId, e.id, t, d, null)
+            store.put(fpKey(e.calendarId, e.id), fingerprint(kind, e))
         }
     }
 
@@ -117,9 +130,10 @@ class EventProcessor(
 
     /** Port of weatherservice_get_forecast. */
     fun hoursFor(kind: CalKind, e: CalEvent): List<HourWeather> {
-        val coords = locator.resolve(e.location) ?: settings.defaultLocation
-            ?: throw IllegalStateException("Location not resolved and no default location set")
-        val series = forecasts.forecast(coords)
+        val coords = locator.resolve(e.location) ?: settings.defaultLocation?.also {
+            log("location '${e.location}' not resolved for event ${e.id}, using the default location")
+        } ?: throw IllegalStateException("Location not resolved and no default location set")
+        val series = forecasts.forecast(coords, forceRefresh)
         val startHour = e.start.truncatedTo(java.time.temporal.ChronoUnit.HOURS).epochSecond
         val count = max(1, floor((e.end.epochSecond - e.start.epochSecond) / 3600.0).toInt())
         val idx = series.points.indexOfFirst { it.epochSec == startHour }
@@ -127,7 +141,7 @@ class EventProcessor(
         // hours past the end of the forecast are dropped (the old script failed), as are hours without a temperature
         val pts = series.points.subList(idx, minOf(series.points.size, idx + count)).filter { it.tempC != null }
         val sun = SunCalc.compute(coords.lat, coords.lon, SunCalc.solarDateOf(e.start, coords.lon))
-        val astro = if (kind == CalKind.ASTRONOMY) forecasts.astro(coords) else null
+        val astro = if (kind == CalKind.ASTRONOMY) forecasts.astro(coords, forceRefresh) else null
         return pts.mapIndexed { i, p ->
             val tod = timeOfDay(sun, e.start.plus(Duration.ofHours(i.toLong())))
             val conditions = getConditionsFor(p.condition ?: "")

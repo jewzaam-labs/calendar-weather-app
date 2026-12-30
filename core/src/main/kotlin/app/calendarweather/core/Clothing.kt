@@ -53,8 +53,11 @@ val DEFAULT_RUN_PROFILE = ClothingProfile(
 )
 
 /** First profile whose regex matches the title wins; none means no clothing section. A bad regex never matches. */
-fun matchProfile(profiles: List<ClothingProfile>, title: String): ClothingProfile? =
-    profiles.firstOrNull { p -> try { Regex(p.titleRegex, RegexOption.IGNORE_CASE).containsMatchIn(title) } catch (e: Exception) { false } }
+fun matchProfile(profiles: List<ClothingProfile>, title: String, log: (String) -> Unit = {}): ClothingProfile? =
+    profiles.firstOrNull { p ->
+        try { Regex(p.titleRegex, RegexOption.IGNORE_CASE).containsMatchIn(title) }
+        catch (e: Exception) { log("clothing profile '${p.name}' skipped, bad pattern: ${e.message?.lineSequence()?.first()}"); false }
+    }
 
 /** Port of get_clothing_for. Unusable rules are skipped and reported through [log]. */
 fun getClothingFor(weather: List<HourWeather>, profile: ClothingProfile, log: (String) -> Unit = {}): List<Map<String, List<String>>> {

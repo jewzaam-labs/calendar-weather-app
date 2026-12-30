@@ -20,7 +20,10 @@ class ChangeSync(
     fun poll(): Boolean {
         if (!EventProcessor.lock.tryLock()) { log("another run is active, skipping sync poll"); return false }
         try {
-            for ((id, kind) in processor.calendars()) syncCalendar(id, kind, retryOn410 = true)
+            for ((id, kind) in processor.calendars()) {
+                // one failing calendar must not stop the others; its token stays, so it is retried next poll
+                try { syncCalendar(id, kind, retryOn410 = true) } catch (e: Exception) { processor.recordProblem("sync of calendar $id: $e") }
+            }
         } finally { EventProcessor.lock.unlock() }
         return true
     }
@@ -53,6 +56,7 @@ class ChangeSync(
         if (!(e.end > from && e.start < to) || !processor.canProcess(e)) return
         val fp = processor.fingerprint(kind, e)
         if (fp == store.get(key)) return
-        if (processor.qualifies(kind, e)) processor.processEvent(kind, e) else store.put(key, fp)
+        if (!processor.qualifies(kind, e)) { store.put(key, fp); return }
+        try { processor.processEvent(kind, e) } catch (ex: Exception) { processor.recordProblem("sync event ${e.id} on $calId: $ex") }
     }
 }
