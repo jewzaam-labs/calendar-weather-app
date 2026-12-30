@@ -189,20 +189,23 @@ private fun ProfilesScreen() {
 
     fun validate(): List<String> = edits.flatMap { it.numberProblems() } + problems(edits.map { it.build() })
 
-    // stored profiles that failed to load are dropped by Save: warn first, and keep the old text as a backup
+    // Saving drops stored profiles or rules that failed to load. The stored text is re-read on every save (never a copy
+    // from when the screen opened), warned about once, and kept as a backup before it is replaced.
     var confirmDiscard by remember { mutableStateOf(false) }
     fun save() {
         val list = edits.map { it.build() }
         val errs = validate()
         if (errs.isNotEmpty()) { messages = errs; return }
-        if (loaded.errors.isNotEmpty() && !confirmDiscard) {
+        val storedErrors = ClothingJson.import(repo.profilesJson).errors
+        if (storedErrors.isNotEmpty() && !confirmDiscard) {
             confirmDiscard = true
             messages = listOf("Some stored profiles or rules could not be loaded and are not shown here. Press Save again to replace the stored profiles with what is shown (the old text is kept as a backup).") +
-                loaded.errors
+                storedErrors
             return
         }
-        if (loaded.errors.isNotEmpty()) repo.profilesBackupJson = repo.profilesJson
+        repo.profilesBackupJson = ClothingJson.backupToKeep(repo.profilesJson, repo.profilesBackupJson)
         repo.profilesJson = ClothingJson.export(list)
+        confirmDiscard = false
         messages = listOf("Saved.")
     }
 
@@ -228,7 +231,9 @@ private fun ProfilesScreen() {
         val errs = r.errors + problems(r.profiles).filter { it !in r.errors }
         if (errs.isEmpty()) {
             edits.clear(); r.profiles.forEach { edits += ProfileEdit(it) }
-            repo.profilesJson = ClothingJson.export(r.profiles); messages = listOf("Imported ${r.profiles.size} profiles.")
+            repo.profilesBackupJson = ClothingJson.backupToKeep(repo.profilesJson, repo.profilesBackupJson)
+            repo.profilesJson = ClothingJson.export(r.profiles); confirmDiscard = false
+            messages = listOf("Imported ${r.profiles.size} profiles.")
         } else messages = listOf("Import refused, nothing changed:") + errs
     }
 
