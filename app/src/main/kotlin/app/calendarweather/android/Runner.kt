@@ -18,6 +18,7 @@ enum class Action { TODAY, TOMORROW, FUTURE, REFRESH_ALL, HOURLY, DAILY, SYNC }
 class RunResult(val status: Status, val lines: List<String>)
 
 object Runner {
+    private const val SYNC_FAILURE_KEY = "history|sync-failure"
     private val systemClock = Clock { Instant.now() }
 
     /** Runs [action], records it in the run history and Logcat, and reports the outcome to the caller. */
@@ -40,10 +41,12 @@ object Runner {
             status = Status.FAILED
         }
         if (status == Status.PARTIAL) log("PARTIAL: some events or calendars failed, see PROBLEM lines")
-        // a quiet change poll adds nothing worth keeping and must not push real runs out of the history
-        val quiet = action == Action.SYNC && status == Status.OK && lines.all { it == "done" }
+        // quiet or repeatedly failing change polls must not push real runs out of the history
         Log.i(TAG, "run $action: $status, ${lines.size} log lines")
-        if (!quiet) {
+        val store = PrefStore(context)
+        val decision = historyDecision(action == Action.SYNC, status == Status.OK, lines, store.get(SYNC_FAILURE_KEY))
+        if (action == Action.SYNC) { decision.failureKey?.let { store.put(SYNC_FAILURE_KEY, it) } ?: store.remove(SYNC_FAILURE_KEY) }
+        if (decision.record) {
             val stamp = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ENGLISH))
             // the history is only a record: failing to write it must not hide the outcome from the caller
             try { RunLog.add(context, RunEntry(stamp, action.name, status, lines.toList())) }
@@ -74,7 +77,7 @@ object Runner {
             Action.TOMORROW -> proc.processDay(1)
             Action.FUTURE, Action.DAILY -> proc.processDays((1..5).toList())
             Action.REFRESH_ALL -> proc.processDays((0..5).toList())
-            Action.HOURLY -> { sync.poll(); proc.processDay(0) }
+            Action.HOURLY -> { sync.poll(); proc.processDay(0) } // poll() isolates its own failures
             Action.SYNC -> sync.poll()
         }
         log("done")

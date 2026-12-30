@@ -31,6 +31,8 @@ class SettingsRepo(context: Context) {
         set(v) = put("profiles", v)
     var defaultLat: String get() = p.getString("dlat", "") ?: ""; set(v) = put("dlat", v)
     var defaultLon: String get() = p.getString("dlon", "") ?: ""; set(v) = put("dlon", v)
+    /** Raw text of the stored profiles from before a Save that dropped unloadable parts. */
+    var profilesBackupJson: String get() = p.getString("profiles_backup", "") ?: ""; set(v) = put("profiles_backup", v)
     /** One override per line: "text found in the location; latitude; longitude". */
     var overrides: String get() = p.getString("overrides", "") ?: ""; set(v) = put("overrides", v)
 

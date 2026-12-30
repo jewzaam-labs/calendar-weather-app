@@ -80,12 +80,16 @@ class GoogleCalendarGateway(private val token: String, private val zone: ZoneId)
         return SyncResult(items, next ?: throw IOException("No nextSyncToken in response"))
     }
 
-    override fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?) {
+    override fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?, otherReminders: List<Reminder>) {
         val body = buildJsonObject {
             put("summary", title); put("description", description)
             if (reminders != null) putJsonObject("reminders") {
                 put("useDefault", false)
-                putJsonArray("overrides") { reminders.forEach { add(buildJsonObject { put("method", "popup"); put("minutes", it) }) } }
+                putJsonArray("overrides") {
+                    reminders.forEach { add(buildJsonObject { put("method", "popup"); put("minutes", it) }) }
+                    // the patch replaces the whole list, so reminders of other kinds are carried through
+                    otherReminders.forEach { add(buildJsonObject { put("method", it.method); put("minutes", it.minutes) }) }
+                }
             }
         }.toString()
         val u = "$base/calendars/${java.net.URLEncoder.encode(calendarId, "UTF-8")}/events/${java.net.URLEncoder.encode(eventId, "UTF-8")}"
@@ -107,12 +111,15 @@ class GoogleCalendarGateway(private val token: String, private val zone: ZoneId)
         val popups = if (rem?.get("useDefault")?.jsonPrimitive?.booleanOrNull == true) emptyList() else
             rem?.get("overrides")?.jsonArray?.map { it.jsonObject }?.filter { it["method"]?.jsonPrimitive?.content == "popup" }
                 ?.map { it["minutes"]!!.jsonPrimitive.int } ?: emptyList()
+        val others = if (rem?.get("useDefault")?.jsonPrimitive?.booleanOrNull == true) emptyList() else
+            rem?.get("overrides")?.jsonArray?.map { it.jsonObject }?.filter { it["method"]?.jsonPrimitive?.content != "popup" }
+                ?.map { Reminder(it["method"]!!.jsonPrimitive.content, it["minutes"]!!.jsonPrimitive.int) } ?: emptyList()
         return CalEvent(
             id = s("id"), calendarId = calId, title = s("summary"), description = s("description"), location = s("location"),
             start = time(o["start"]?.jsonObject), end = time(o["end"]?.jsonObject),
             colorId = o["colorId"]?.jsonPrimitive?.contentOrNull,
             accepted = me?.get("responseStatus")?.jsonPrimitive?.content != "declined",
-            popupReminders = popups, cancelled = s("status") == "cancelled",
+            popupReminders = popups, cancelled = s("status") == "cancelled", otherReminders = others,
         )
     }
 }

@@ -25,7 +25,10 @@ object RunLog {
             putJsonArray("lines") { e.lines.forEach { add(it.replace(Regex("[\r\n]+"), " / ")) } }
         }.toString()
         val keep = readLines(c).takeLast(MAX_ENTRIES - 1) + line
-        file(c).writeText(keep.joinToString("\n") + "\n")
+        // write a sibling file and rename it over the history, so a crash mid-write leaves the old file intact
+        val tmp = File(c.filesDir, "runlog.jsonl.tmp")
+        tmp.writeText(keep.joinToString("\n") + "\n")
+        if (!tmp.renameTo(file(c))) throw java.io.IOException("could not replace the run history")
     }
 
     private fun readLines(c: Context) = if (file(c).exists()) file(c).readLines().filter { it.isNotBlank() } else emptyList()

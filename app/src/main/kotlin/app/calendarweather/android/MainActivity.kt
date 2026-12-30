@@ -122,11 +122,14 @@ private fun SettingsScreen() {
 
 private const val MAX_IMPORT_BYTES = 1_000_000
 
-/** Reads at most [limit] bytes, so a huge file cannot exhaust memory. */
+private class TooLarge : java.io.IOException("file is larger than the limit")
+
+/** Reads the stream, or throws [TooLarge] when it holds more than [limit] bytes. Never holds more than limit + 1 bytes. */
 private fun readAtMost(input: java.io.InputStream, limit: Int): String {
-    val buf = ByteArray(limit)
+    val buf = ByteArray(limit + 1)
     var n = 0
-    while (n < limit) { val r = input.read(buf, n, limit - n); if (r < 0) break; n += r }
+    while (n < buf.size) { val r = input.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+    if (n > limit) throw TooLarge()
     return String(buf, 0, n, Charsets.UTF_8)
 }
 
@@ -186,10 +189,21 @@ private fun ProfilesScreen() {
 
     fun validate(): List<String> = edits.flatMap { it.numberProblems() } + problems(edits.map { it.build() })
 
+    // stored profiles that failed to load are dropped by Save: warn first, and keep the old text as a backup
+    var confirmDiscard by remember { mutableStateOf(false) }
     fun save() {
         val list = edits.map { it.build() }
         val errs = validate()
-        messages = if (errs.isEmpty()) { repo.profilesJson = ClothingJson.export(list); listOf("Saved.") } else errs
+        if (errs.isNotEmpty()) { messages = errs; return }
+        if (loaded.errors.isNotEmpty() && !confirmDiscard) {
+            confirmDiscard = true
+            messages = listOf("Some stored profiles or rules could not be loaded and are not shown here. Press Save again to replace the stored profiles with what is shown (the old text is kept as a backup).") +
+                loaded.errors
+            return
+        }
+        if (loaded.errors.isNotEmpty()) repo.profilesBackupJson = repo.profilesJson
+        repo.profilesJson = ClothingJson.export(list)
+        messages = listOf("Saved.")
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -204,10 +218,12 @@ private fun ProfilesScreen() {
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         val text = try {
-            ctx.contentResolver.openInputStream(uri)?.use { readAtMost(it, MAX_IMPORT_BYTES + 1) }
+            ctx.contentResolver.openInputStream(uri)?.use { readAtMost(it, MAX_IMPORT_BYTES) }
                 ?: throw java.io.IOException("no input stream")
-        } catch (e: Exception) { messages = listOf("Import failed: ${e.javaClass.simpleName}"); return@rememberLauncherForActivityResult }
-        if (text.length > MAX_IMPORT_BYTES) { messages = listOf("Import refused: file is larger than 1 MB."); return@rememberLauncherForActivityResult }
+        } catch (e: Exception) {
+            messages = listOf(if (e is TooLarge) "Import refused: file is larger than 1 MB." else "Import failed: ${e.javaClass.simpleName}")
+            return@rememberLauncherForActivityResult
+        }
         val r = ClothingJson.import(text)
         val errs = r.errors + problems(r.profiles).filter { it !in r.errors }
         if (errs.isEmpty()) {
