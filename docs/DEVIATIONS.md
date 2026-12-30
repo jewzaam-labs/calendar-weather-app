@@ -19,6 +19,8 @@ The port keeps the old behavior unless listed here.
 
 ## Old behavior kept on purpose
 
+- The title delimiter `|` and the description delimiter `---` (and their error variants) are reserved: the app treats everything after the first one as its own output and replaces it.
+
 - The title transition text uses the first hour's relative temperature for every later transition (`weather[0]` in `get_weather_title`).
 - Conditions modifiers (slight, chance, light, heavy) come from the last segment of a `" and "` split.
 - The error title is cut at the error delimiter only, so a title that still carries a success suffix keeps it in front of the error marker.

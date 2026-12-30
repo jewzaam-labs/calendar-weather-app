@@ -22,8 +22,11 @@ class ChangeSync(
         try {
             for ((id, kind) in processor.calendars()) {
                 // one failing calendar must not stop the others; its token stays, so it is retried next poll
-                try { syncCalendar(id, kind, retryOn410 = true) } catch (e: Exception) { processor.recordProblem("sync of calendar $id: $e") }
+                try { syncCalendar(id, kind, retryOn410 = true) } catch (e: Exception) { processor.recordProblem("sync of calendar $id: ${e.describe()}") }
             }
+        } catch (e: Exception) {
+            // listing the calendars failed: the poll is lost but must not take the caller's other work with it
+            processor.recordProblem("change poll: ${e.describe()}")
         } finally { EventProcessor.lock.unlock() }
         return true
     }

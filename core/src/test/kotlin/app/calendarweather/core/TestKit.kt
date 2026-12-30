@@ -30,6 +30,8 @@ class FakeGateway(private val clock: Clock) : CalendarGateway {
     val syncCalls = mutableListOf<String?>()
     val validTokens = mutableSetOf<String>()
     val failUpdatesFor = mutableSetOf<String>()
+    val otherSeen = mutableMapOf<String, List<Reminder>>()
+    var failCalendarLookup = false
 
     private fun key(c: String, id: String) = "$c|$id"
     fun addCalendar(name: String, id: String) { calendars[name.lowercase()] = id }
@@ -38,7 +40,10 @@ class FakeGateway(private val clock: Clock) : CalendarGateway {
     fun delete(calId: String, id: String) { put(events[key(calId, id)]!!.copy(cancelled = true)) }
     fun invalidateTokens() = validTokens.clear()
 
-    override fun calendarIdByName(name: String) = calendars[name.lowercase()]
+    override fun calendarIdByName(name: String): String? {
+        if (failCalendarLookup) throw java.io.IOException("lookup failed")
+        return calendars[name.lowercase()]
+    }
 
     override fun listEvents(calendarId: String, from: Instant, to: Instant) =
         events.values.filter { it.calendarId == calendarId && !it.cancelled && it.end > from && it.start < to }
@@ -55,7 +60,8 @@ class FakeGateway(private val clock: Clock) : CalendarGateway {
         return SyncResult(items, "$calendarId:v$version".also { validTokens += it })
     }
 
-    override fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?) {
+    override fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?, otherReminders: List<Reminder>) {
+        otherSeen[eventId] = otherReminders
         if (eventId in failUpdatesFor) throw java.io.IOException("write failed for $eventId")
         updates += Triple(eventId, title, description)
         val e = events[key(calendarId, eventId)]!!

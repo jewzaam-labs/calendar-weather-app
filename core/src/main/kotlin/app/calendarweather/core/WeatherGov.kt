@@ -26,17 +26,21 @@ class WeatherGovProvider(private val http: HttpClient, private val base: String 
         return parseGrid(grid.body)
     }
 
-    fun parseGrid(body: String): List<HourlyPoint> {
-        val props = try { Json.parseToJsonElement(body).jsonObject["properties"]!!.jsonObject }
-        catch (e: Exception) { throw ProviderException("weather.gov grid parse", e) }
+    fun parseGrid(body: String): List<HourlyPoint> = try { parseGridUnchecked(body) } catch (e: ProviderException) { throw e }
+    catch (e: Exception) { throw ProviderException("weather.gov grid parse", e) }
+
+    private fun parseGridUnchecked(body: String): List<HourlyPoint> {
+        val props = Json.parseToJsonElement(body).jsonObject["properties"]?.jsonObject ?: error("no 'properties' object")
         val byHour = sortedMapOf<Long, MutableMap<String, Any>>()
         for (key in KEYS) {
             val values = props[key]?.jsonObject?.get("values")?.jsonArray ?: continue
             for (v in values) {
                 val o = v.jsonObject
-                val (start, dur) = o["validTime"]!!.jsonPrimitive.content.split("/")
-                val t0 = OffsetDateTime.parse(start).toEpochSecond()
-                val hours = Duration.parse(dur).toHours()
+                val validTime = o["validTime"]?.jsonPrimitive?.content ?: error("$key value without validTime")
+                val parts = validTime.split("/")
+                if (parts.size != 2) error("$key validTime '$validTime' is not start/duration")
+                val t0 = OffsetDateTime.parse(parts[0]).toEpochSecond()
+                val hours = Duration.parse(parts[1]).toHours()
                 val value: Any? = if (key == "weather") weatherText(o["value"]) else o["value"]?.jsonPrimitive?.doubleOrNull
                 if (value == null) continue
                 for (i in 0 until hours) byHour.getOrPut(t0 + i * 3600) { mutableMapOf() }[key] = value

@@ -2,6 +2,8 @@ package app.calendarweather.core
 
 import java.time.Instant
 
+data class Reminder(val method: String, val minutes: Int)
+
 data class CalEvent(
     val id: String,
     val calendarId: String,
@@ -15,6 +17,8 @@ data class CalEvent(
     val accepted: Boolean,
     val popupReminders: List<Int>,
     val cancelled: Boolean = false,
+    /** Reminder overrides that are not popups (for example email). A reminder patch must carry them through. */
+    val otherReminders: List<Reminder> = emptyList(),
 )
 
 class SyncResult(val events: List<CalEvent>, val nextSyncToken: String)
@@ -33,6 +37,6 @@ interface CalendarGateway {
      * Deleted events come back as cancelled. Throws [SyncGoneException] on HTTP 410.
      */
     fun sync(calendarId: String, syncToken: String?, timeMin: Instant, timeMax: Instant): SyncResult
-    /** Patch title and description, and the popup reminders when [reminders] is not null. */
-    fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?)
+    /** Patch title and description, and the popup reminders when [reminders] is not null ([otherReminders] are kept as they were). */
+    fun update(calendarId: String, eventId: String, title: String, description: String, reminders: List<Int>?, otherReminders: List<Reminder> = emptyList())
 }

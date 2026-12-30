@@ -478,4 +478,78 @@ class ProcessorTest {
         val e = assertThrows(ProviderException::class.java) { TierSelector(listOf(OpenMeteoProvider(h))).fetch(41.9, 12.5) }
         assertTrue(e.message!!.contains("cause:"), e.message)
     }
+
+    // ---- review round 3 ----
+
+    @Test fun nonPopupRemindersAreCarriedThroughAReminderPatch() {
+        val email = listOf(Reminder("email", 30))
+        gw.put(ev("r", cal = "run", title = "Long Run").copy(otherReminders = email))
+        proc.processDay(0)
+        assertEquals(email, gw.otherSeen["r"])
+    }
+
+    @Test fun changePollFailureDoesNotAbortTheCaller() {
+        gw.failCalendarLookup = true
+        assertDoesNotThrow { sync.poll() }
+        assertTrue(proc.problems.any { it.contains("change poll") })
+        assertFalse(EventProcessor.lock.isLocked, "lock released")
+    }
+
+    @Test fun refreshAllFetchesEachLocationOncePerRun() {
+        gw.put(ev("a", color = "7")); gw.put(ev("b", color = "7", startH = 7)); gw.put(ev("c", cal = "run", startH = 9))
+        val fs = ForecastService(TierSelector(listOf(provider)), null, clock)
+        fun p() = EventProcessor(gw, fs, LocationResolver(settings, null, store), settings, clock, store, forceRefresh = true)
+        p().processDay(0)
+        assertEquals(1, provider.fetches)  // forced once, then reused for the other two events
+        p().processDay(0)
+        assertEquals(2, provider.fetches)  // the next forced run refreshes again
+    }
+
+    @Test fun astroFailureIsRecordedOnceAndNotRetriedWithinARun() {
+        var calls = 0
+        val astro = object : AstroProvider {
+            override fun fetch(lat: Double, lon: Double): List<AstroPoint> { calls++; throw ProviderException("down") }
+        }
+        gw.put(ev("s1", cal = "astro", title = "Imaging")); gw.put(ev("s2", cal = "astro", title = "Imaging 2", startH = 8))
+        val p = EventProcessor(gw, ForecastService(TierSelector(listOf(provider)), astro, clock), LocationResolver(settings, null, store), settings, clock, store)
+        p.processDay(0)
+        assertEquals(1, calls)
+        assertEquals(1, p.problems.count { it.contains("7Timer failed") })
+        assertEquals(2, gw.updates.size)
+        // a new run (new processor) asks again: the negative cache is per run
+        EventProcessor(gw, ForecastService(TierSelector(listOf(provider)), astro, clock), LocationResolver(settings, null, store), settings, clock, store).processDay(0)
+        assertEquals(2, calls)
+    }
+
+    @Test fun eventWithoutForecastDataMakesTheRunPartial() {
+        val short = FlatProvider(Instant.parse("2026-12-29T00:00:00Z"), hours = 10)
+        val p = EventProcessor(gw, ForecastService(TierSelector(listOf(short)), null, clock), LocationResolver(settings, null, store), settings, clock, store)
+        gw.put(ev("far", cal = "run", startH = 8))
+        p.processDay(0)
+        assertTrue(gw.updates.isEmpty())
+        assertTrue(p.problems.single().contains("no forecast data for event far"))
+        assertNull(store.get("fp|run|far"))
+    }
+
+    @Test fun malformedGridValueIsLabelled() {
+        val bad = """{"properties":{"temperature":{"values":[{"validTime":"2026-12-29T12:00:00+00:00/PT3H","value":1},{"validTime":"garbage","value":2}]}}}"""
+        val e = assertThrows(ProviderException::class.java) { WeatherGovProvider(FakeHttp(emptyMap())).parseGrid(bad) }
+        assertTrue(e.message!!.contains("grid parse"))
+        assertNotNull(e.cause)
+        val e2 = assertThrows(ProviderException::class.java) { WeatherGovProvider(FakeHttp(emptyMap())).parseGrid("""{"properties":{"temperature":{"values":[{"value":2}]}}}""") }
+        assertTrue(e2.cause!!.message!!.contains("without validTime"))
+    }
+
+    @Test fun historyKeepsRealRunsAndOnlyNewPollFailures() {
+        assertFalse(historyDecision(true, true, listOf("done"), null).record)
+        assertTrue(historyDecision(true, true, listOf("PROBLEM: x", "done"), null).record)
+        assertTrue(historyDecision(false, true, listOf("done"), "old").record)
+        val first = historyDecision(true, false, listOf("FAILED: IOException: offline"), null)
+        assertTrue(first.record)
+        val repeat = historyDecision(true, false, listOf("FAILED: IOException: offline"), first.failureKey)
+        assertFalse(repeat.record)
+        assertTrue(historyDecision(true, false, listOf("FAILED: other"), first.failureKey).record)
+        assertNull(historyDecision(true, true, listOf("done"), first.failureKey).failureKey) // recovery resets the key
+        assertEquals(first.failureKey, historyDecision(false, false, listOf("x"), first.failureKey).failureKey) // other runs leave it alone
+    }
 }

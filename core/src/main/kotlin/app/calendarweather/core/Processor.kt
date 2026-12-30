@@ -24,6 +24,8 @@ class EventProcessor(
     private val forceRefresh: Boolean = false,
 ) {
     private val problemList = mutableListOf<String>()
+    private val forced = mutableSetOf<String>()       // locations already force-fetched in this run
+    private val astroFailed = mutableSetOf<String>()  // per-run negative cache, not persisted
 
     /** Failures that were isolated to one event or provider during this processor's life; a run with any is partial. */
     val problems: List<String> get() = synchronized(problemList) { problemList.toList() }
@@ -91,7 +93,11 @@ class EventProcessor(
             if (foundRun && gw.calendarIdByName(settings.runCalendar) == null)
                 throw IllegalStateException("No calendar named '${settings.runCalendar}' found.")
             val weather = hoursFor(kind, e)
-            if (weather.isEmpty()) { log("WARNING: no weather data found for event ${e.id}"); return }
+            if (weather.isEmpty()) {
+                // nothing is written, so no fingerprint either; the run is partial
+                recordProblem("no forecast data for event ${e.id} (start hour missing from the forecast or no temperature)")
+                return
+            }
             val title = weatherTitle(weather)
             var desc = weatherDescription(weather, settings.legendUrl, kind == CalKind.ASTRONOMY && weather.any { it.seeing != null || it.transparency != null })
             var reminders: List<Int>? = null
@@ -101,7 +107,7 @@ class EventProcessor(
             desc += "\n${settings.delimiterDesc}\nUpdated: ${stamp()}"
             val t = e.title.split(settings.delimiterTitle)[0].trim() + settings.delimiterTitle + title
             val d = e.description.split(settings.delimiterDesc)[0].trim() + "\n${settings.delimiterDesc}\n" + desc
-            gw.update(e.calendarId, e.id, t, d, reminders)
+            gw.update(e.calendarId, e.id, t, d, reminders, e.otherReminders)
             // remembered only after the write succeeded, so a failed write is retried on the next change
             store.put(fpKey(e.calendarId, e.id), fingerprint(kind, e))
         } catch (ex: Exception) {
@@ -133,7 +139,9 @@ class EventProcessor(
         val coords = locator.resolve(e.location) ?: settings.defaultLocation?.also {
             log("location of event ${e.id} not resolved, using the default location")
         } ?: throw IllegalStateException("Location not resolved and no default location set")
-        val series = forecasts.forecast(coords, forceRefresh, log)
+        val key = forecasts.key(coords)
+        // force means "refresh once per run": later events at the same location reuse the fresh entry
+        val series = forecasts.forecast(coords, forceRefresh && forced.add(key), log)
         val startHour = e.start.truncatedTo(java.time.temporal.ChronoUnit.HOURS).epochSecond
         val count = max(1, floor((e.end.epochSecond - e.start.epochSecond) / 3600.0).toInt())
         val idx = series.points.indexOfFirst { it.epochSec == startHour }
@@ -141,7 +149,7 @@ class EventProcessor(
         // hours past the end of the forecast are dropped (the old script failed), as are hours without a temperature
         val pts = series.points.subList(idx, minOf(series.points.size, idx + count)).filter { it.tempC != null }
         val sun = SunCalc.compute(coords.lat, coords.lon, SunCalc.solarDateOf(e.start, coords.lon))
-        val astro = if (kind == CalKind.ASTRONOMY) forecasts.astro(coords, forceRefresh, log) else null
+        val astro = if (kind == CalKind.ASTRONOMY) astroFor(coords, key) else null
         return pts.mapIndexed { i, p ->
             val tod = timeOfDay(sun, e.start.plus(Duration.ofHours(i.toLong())))
             val conditions = getConditionsFor(p.condition ?: "")
@@ -165,6 +173,17 @@ class EventProcessor(
                 seeing = a?.seeing,
                 transparency = a?.transparency,
             )
+        }
+    }
+
+    /** 7Timer is optional: one failure is recorded once per location and run, and the provider is not asked again. */
+    private fun astroFor(c: Coordinates, key: String): List<AstroPoint>? {
+        if (key in astroFailed) return null
+        return try { forecasts.astroStrict(c, forceRefresh && forced.add("astro|$key"), log) }
+        catch (e: Exception) {
+            astroFailed += key
+            recordProblem("seeing and transparency unavailable, 7Timer failed: ${e.describe()}")
+            null
         }
     }
 
