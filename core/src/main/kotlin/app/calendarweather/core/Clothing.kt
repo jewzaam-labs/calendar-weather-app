@@ -26,7 +26,7 @@ data class ClothingProfile(
     val areas: List<String> = listOf("head", "torso", "hands", "legs"),
     val rules: List<ClothingRule> = emptyList(),
 ) {
-    fun regexProblem(): String? = try { Regex(titleRegex, RegexOption.IGNORE_CASE); null } catch (e: Exception) { "profile '$name': bad regex: ${e.message?.lineSequence()?.first()}" }
+    fun regexProblem(): String? = if (titleRegex.isBlank()) "profile '$name': title pattern is empty (it would match every event)" else try { Regex(titleRegex, RegexOption.IGNORE_CASE); null } catch (e: Exception) { "profile '$name': bad regex: ${e.message?.lineSequence()?.first()}" }
 }
 
 /** The old sheet's "Rules clothing" tab and CLOTHING_EVENT_TITLE_REGEX, as the seed "Run" profile. */
@@ -55,6 +55,8 @@ val DEFAULT_RUN_PROFILE = ClothingProfile(
 /** First profile whose regex matches the title wins; none means no clothing section. A bad regex never matches. */
 fun matchProfile(profiles: List<ClothingProfile>, title: String, log: (String) -> Unit = {}): ClothingProfile? =
     profiles.firstOrNull { p ->
+        // a blank pattern matches nothing (a blank regex would match every title)
+        if (p.titleRegex.isBlank()) { log("clothing profile '${p.name}' skipped, its title pattern is empty"); return@firstOrNull false }
         try { Regex(p.titleRegex, RegexOption.IGNORE_CASE).containsMatchIn(title) }
         catch (e: Exception) { log("clothing profile '${p.name}' skipped, bad pattern: ${e.message?.lineSequence()?.first()}"); false }
     }

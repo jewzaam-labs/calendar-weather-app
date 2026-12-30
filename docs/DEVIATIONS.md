@@ -14,8 +14,9 @@ The port keeps the old behavior unless listed here.
 8. The old "Updated:" stamp used the script time zone. The app uses the phone's zone and a JavaScript style date string.
 9. Hours past the end of the available forecast are dropped. The old script failed the event. Hours without a temperature are dropped. A missing wind counts as zero instead of producing NaN.
 10. Clothing is configurable. The sheet's rules and title regex become the seed profile `Run`. Several profiles with a temperature offset and extra areas are new. Clothing and run reminders now follow the first matching profile; reminders and the race reminder belong to the profile marked `isRun`. In the old code every title that matched the regex got reminders.
-11. Reminders are compared as sorted lists, so the order Google returns them in causes no rewrite.
-12. Forecast cache lives in process memory. A fresh process (for example after the system kills the app) fetches again.
+11. Error text written to the event is short. The old script wrote the whole exception into the description. The event is visible to other calendar members, so the app writes only the exception class, and for the app's own settings errors a one line message (at most 200 characters). Response bodies and provider messages stay in the private run history.
+12. Reminders are compared as sorted lists, so the order Google returns them in causes no rewrite.
+13. Forecast cache lives in process memory. A fresh process (for example after the system kills the app) fetches again.
 
 ## Old behavior kept on purpose
 

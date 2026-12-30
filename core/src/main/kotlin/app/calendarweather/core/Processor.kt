@@ -39,10 +39,13 @@ class EventProcessor(
         fun fpKey(calId: String, eventId: String) = "fp|$calId|$eventId"
     }
 
+    /** Case-insensitive substring test; a blank needle matches nothing (it would match every title). */
+    private fun titleHas(title: String, needle: String) = needle.isNotBlank() && title.uppercase().contains(needle.uppercase())
+
     fun baseTitle(e: CalEvent) = e.title.split(settings.delimiterTitle)[0].trim()
 
     fun qualifies(kind: CalKind, e: CalEvent): Boolean = when (kind) {
-        CalKind.MAIN -> e.colorId == settings.outsideColor || baseTitle(e).uppercase().contains(settings.soccerTitle.uppercase())
+        CalKind.MAIN -> e.colorId == settings.outsideColor || titleHas(baseTitle(e), settings.soccerTitle)
         else -> true
     }
 
@@ -87,11 +90,11 @@ class EventProcessor(
         // first matching profile wins; like the old code, clothing needs the event to be accepted
         val profile = matchProfile(settings.profiles, base, log)?.takeIf { e.accepted }
         val foundRun = profile?.isRun == true
-        val foundRace = foundRun && base.uppercase().contains(settings.raceTitle.uppercase())
+        val foundRace = foundRun && titleHas(base, settings.raceTitle)
         if (!canProcess(e)) return
         try {
             if (foundRun && gw.calendarIdByName(settings.runCalendar) == null)
-                throw IllegalStateException("No calendar named '${settings.runCalendar}' found.")
+                throw ConfigException("No calendar named '${settings.runCalendar}' found.")
             val weather = hoursFor(kind, e)
             if (weather.isEmpty()) {
                 // nothing is written, so no fingerprint either; the run is partial
@@ -114,7 +117,7 @@ class EventProcessor(
             recordProblem("event ${e.id}: ${ex.describe()}")
             var t = e.title.split(settings.delimiterTitleError)[0].trim() + settings.delimiterTitleError
             var d = e.description.split(settings.delimiterDescError)[0].trim() + settings.delimiterDescError
-            d += "\nError At: ${stamp()}\n$ex"
+            d += "\nError At: ${stamp()}\n${safeErrorText(ex)}"
             if (e.location.isBlank()) { t += Emoji.get("misc", "location"); d += "\nMissing location!" }
             gw.update(e.calendarId, e.id, t, d, null)
             store.put(fpKey(e.calendarId, e.id), fingerprint(kind, e))
@@ -138,7 +141,7 @@ class EventProcessor(
     fun hoursFor(kind: CalKind, e: CalEvent): List<HourWeather> {
         val coords = locator.resolve(e.location) ?: settings.defaultLocation?.also {
             log("location of event ${e.id} not resolved, using the default location")
-        } ?: throw IllegalStateException("Location not resolved and no default location set")
+        } ?: throw ConfigException("Location not resolved and no default location set")
         val key = forecasts.key(coords)
         // force means "refresh once per run": later events at the same location reuse the fresh entry
         val series = forecasts.forecast(coords, forceRefresh && forced.add(key), log)

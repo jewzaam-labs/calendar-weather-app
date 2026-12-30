@@ -623,4 +623,48 @@ class ProcessorTest {
             assertTrue(e.message!!.contains("grid parse"), bad)
         }
     }
+
+    // ---- review round 5 ----
+
+    @Test fun blankTitlePatternMatchesNothingAndIsRejectedOnImport() {
+        val logs = mutableListOf<String>()
+        assertNull(matchProfile(listOf(ClothingProfile("all", ""), ClothingProfile("ws", "   ")), "Anything") { logs += it })
+        assertEquals(2, logs.size)
+        assertNotNull(ClothingProfile("all", " ").regexProblem())
+        val r = ClothingJson.import("""{"profiles":[{"name":"NoRegex"}]}""")
+        assertTrue(r.errors.any { it.contains("title pattern is empty") }, r.errors.toString())
+        // a profile after the blank one can still match
+        assertEquals("B", matchProfile(listOf(ClothingProfile("A", ""), ClothingProfile("B", "run")), "Run")!!.name)
+    }
+
+    @Test fun blankSoccerAndRaceSettingsMatchNothing() {
+        val s = settings.copy(soccerTitle = "", raceTitle = " ")
+        val p = EventProcessor(gw, ForecastService(TierSelector(listOf(provider)), null, clock), LocationResolver(s, null, store), s, clock, store)
+        assertFalse(p.qualifies(CalKind.MAIN, ev("x", title = "Anything")))
+        gw.put(ev("r", cal = "run", title = "Long Run", startH = 5))
+        p.processDay(0)
+        assertEquals(listOf(5, 60, 15 * 60 + 300), gw.events["run|r"]!!.popupReminders) // no race reminder
+    }
+
+    @Test fun eventDescriptionGetsOnlyASanitizedErrorSummary() {
+        val secret = "private body for someone@example.com"
+        val boom = object : WeatherProvider {
+            override val name = "x"
+            override fun covers(lat: Double, lon: Double) = true
+            override fun fetch(lat: Double, lon: Double): List<HourlyPoint> = throw java.io.IOException("Calendar API HTTP 403: $secret")
+        }
+        val p = EventProcessor(gw, ForecastService(TierSelector(listOf(boom)), null, clock), LocationResolver(settings, null, store), settings, clock, store)
+        gw.put(ev("e", cal = "run", title = "Run"))
+        p.processDay(0)
+        val d = gw.events["run|e"]!!.description
+        assertTrue(d.contains("Error At: "), d)
+        // the provider error is ours (ProviderException), but the cause text (an IOException message) is not copied over
+        assertFalse(d.contains("someone@example.com") || d.contains("private body"), d)
+        assertTrue(p.problems.isNotEmpty())
+        assertEquals("ConfigException: No calendar named 'X' found.", safeErrorText(ConfigException("No calendar named 'X' found.")))
+        assertEquals("IOException", safeErrorText(java.io.IOException("secret")))
+        assertEquals("ProviderException: no forecast data could be fetched", safeErrorText(ProviderException("anything")))
+        val long = safeErrorText(ConfigException("a" + "b".repeat(500) + System.lineSeparator() + "c"))
+        assertTrue(long.length < 260 && !long.contains(System.lineSeparator()), long)
+    }
 }

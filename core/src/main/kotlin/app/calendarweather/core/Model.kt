@@ -29,6 +29,20 @@ data class Coordinates(val lat: Double, val lon: Double)
 
 class ProviderException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** A problem with the user's settings, worded for the user: its message is safe to show on the event. */
+class ConfigException(message: String) : Exception(message)
+
+/**
+ * Error text that may be written into the event description, which other calendar members can read: the exception
+ * class, plus the message only for our own settings errors, one line and bounded. Never a response body.
+ */
+fun safeErrorText(ex: Throwable): String = when (ex) {
+    // provider messages embed the text of underlying errors, so only a fixed summary goes on the event
+    is ProviderException -> "ProviderException: no forecast data could be fetched"
+    is ConfigException -> "${ex.javaClass.simpleName}: ${ex.message.orEmpty().lineSequence().joinToString(" ").take(200)}"
+    else -> ex.javaClass.simpleName
+}
+
 /** Exception text for logs: class, message and the first line of the cause, so wrapped failures keep their root. */
 fun Throwable.describe(): String {
     val c = cause?.let { " (cause: ${it.javaClass.simpleName}: ${it.message?.lineSequence()?.firstOrNull()})" } ?: ""
